@@ -2709,10 +2709,11 @@ CONTAINS
 !> \param basis_j ...
 !> \param potential_parameter ...
 !> \param do_kpoints ...
+!> \param do_image ...
 ! **************************************************************************************************
    SUBROUTINE build_2c_derivatives(t2c_der, filter_eps, qs_env, &
                                    nl_2c, basis_i, basis_j, &
-                                   potential_parameter, do_kpoints)
+                                   potential_parameter, do_kpoints, do_image)
 
       TYPE(dbcsr_type), DIMENSION(:, :), INTENT(INOUT)   :: t2c_der
       REAL(KIND=dp), INTENT(IN)                          :: filter_eps
@@ -2722,6 +2723,7 @@ CONTAINS
       TYPE(gto_basis_set_p_type), DIMENSION(:)           :: basis_i, basis_j
       TYPE(coulomb_operator_type), INTENT(IN)            :: potential_parameter
       LOGICAL, INTENT(IN), OPTIONAL                      :: do_kpoints
+      LOGICAL, DIMENSION(:), INTENT(IN), OPTIONAL        :: do_image
 
       CHARACTER(LEN=*), PARAMETER :: routineN = 'build_2c_derivatives'
 
@@ -2830,6 +2832,11 @@ CONTAINS
                 ANY([cell_j(1), cell_j(2), cell_j(3)] > kp_index_ubounds)) CYCLE
             img = cell_to_index(cell_j(1), cell_j(2), cell_j(3))
             IF (img > nimg .OR. img < 1) CYCLE
+            IF (PRESENT(do_image)) THEN
+               IF (img <= SIZE(do_image)) THEN
+                  IF (.NOT. do_image(img)) CYCLE
+               END IF
+            END IF
          ELSE
             img = 1
          END IF
@@ -3101,11 +3108,12 @@ CONTAINS
 !> \param ext_kpoints ...
 !> \param regularization_RI ...
 !> \param contraction Optional atom-local basis transformations applied to each image block.
+!> \param do_image ...
 ! **************************************************************************************************
    SUBROUTINE build_2c_integrals(t2c, filter_eps, qs_env, &
                                  nl_2c, basis_i, basis_j, &
                                  potential_parameter, do_kpoints, &
-                                 do_hfx_kpoints, ext_kpoints, regularization_RI, contraction)
+                                 do_hfx_kpoints, ext_kpoints, regularization_RI, contraction, do_image)
 
       TYPE(dbcsr_type), DIMENSION(:), INTENT(INOUT)      :: t2c
       REAL(KIND=dp), INTENT(IN)                          :: filter_eps
@@ -3118,6 +3126,7 @@ CONTAINS
       TYPE(kpoint_type), OPTIONAL, POINTER               :: ext_kpoints
       REAL(KIND=dp), OPTIONAL                            :: regularization_RI
       TYPE(cp_2d_r_p_type), INTENT(IN), OPTIONAL         :: contraction(:)
+      LOGICAL, DIMENSION(:), INTENT(IN), OPTIONAL        :: do_image
 
       CHARACTER(LEN=*), PARAMETER :: routineN = 'build_2c_integrals'
 
@@ -3230,6 +3239,11 @@ CONTAINS
                 ANY([cell_j(1), cell_j(2), cell_j(3)] > kp_index_ubounds)) CYCLE
             img = cell_to_index(cell_j(1), cell_j(2), cell_j(3))
             IF (img > nimg .OR. img < 1) CYCLE
+            IF (PRESENT(do_image)) THEN
+               IF (img <= SIZE(do_image)) THEN
+                  IF (.NOT. do_image(img)) CYCLE
+               END IF
+            END IF
          ELSE
             img = 1
          END IF
