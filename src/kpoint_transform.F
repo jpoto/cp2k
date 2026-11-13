@@ -34,6 +34,7 @@ MODULE kpoint_transform
                                               cell_to_k_grid_release,&
                                               cell_to_k_grid_work_type,&
                                               lattice_fft_profile_type
+   USE kpoint_types,                    ONLY: k_grid_to_cell_phase_type
    USE local_gemm_api,                  ONLY: local_gemm_ctxt_type
    USE machine,                         ONLY: m_walltime
    USE mathconstants,                   ONLY: twopi,&
@@ -75,13 +76,6 @@ MODULE kpoint_transform
    PUBLIC :: cell_to_k_sparse_fft, k_grid_to_cell_contract, rskp_phase_factors, rskp_work_matrix
    PUBLIC :: k_grid_to_cell_phase_prepare
    PUBLIC :: cell_to_k_transform
-
-   ! Unweighted one-dimensional phases for one symmetry group's local k domain.
-   TYPE :: k_grid_to_cell_phase_type
-      INTEGER :: first(4) = 1
-      INTEGER, ALLOCATABLE :: coordinate(:)
-      REAL(KIND=dp), ALLOCATABLE :: cosine(:, :), sine(:, :)
-   END TYPE k_grid_to_cell_phase_type
 
    TYPE :: kp_transform_plan_type
       INTEGER :: nentry = 0, ngroup = 0
