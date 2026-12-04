@@ -70,11 +70,13 @@ CONTAINS
 
       ! The fractional parallelepiped and fixed fractional-index box are not invariant under a
       ! change of primitive basis. For fully periodic cells use a Cartesian, basis-invariant
-      ! spherical compact support and enumerate images through atom_grid_image_bounds.
-      layout%spherical_window = ALL(layout%periodicity == 1)
+      ! spherical compact support and enumerate images through atom_grid_image_bounds. Slabs and
+      ! isolated cells keep the previous fractional path (the auxiliary grid can still be treated
+      ! as index-periodic there, but the physical cell is not fully periodic).
+      layout%spherical_window = ALL(layout%periodicity == 1) .AND. ALL(cell%perd == 1)
       IF (layout%spherical_window) THEN
-         ! Volume-based Wigner-Seitz radius scaled by 1.5:~matches the old fractional window
-         ! extent for common cells while remaining smooth under strain.
+         ! Volume-based Wigner-Seitz radius scaled by 1.5, which closely matches the old
+         ! fractional-window extent for common cells while remaining smooth under strain.
          r_plane = 1.5_dp*(3.0_dp*ABS(det_3x3(layout%cell))/fourpi)**(1.0_dp/3.0_dp)
          layout%window_inner = REAL(image_shell, dp)*r_plane
          layout%window_outer = REAL(image_shell + 1, dp)*r_plane
@@ -83,7 +85,6 @@ CONTAINS
          END DO
       ELSE
          extent = (image_shell + 1)*layout%periodicity
-         layout%image_cap = extent
       END IF
 
       ! Always use a complete image set for every base atom: the spherical support decides which
@@ -104,7 +105,6 @@ CONTAINS
          END DO
          layout%nneighbor = MAXVAL(counts)
       ELSE
-         extent = (image_shell + 1)*layout%periodicity
          layout%nneighbor = layout%natom*PRODUCT(2*extent + 1)
          counts(:) = layout%nneighbor
       END IF
@@ -180,15 +180,13 @@ CONTAINS
       REAL(dp), INTENT(OUT), OPTIONAL                    :: dweight_datom(:, :), &
                                                             dweight_dstrain(:, :)
 
-      INTEGER                                            :: a, base(3), extent(3), i, j, k, &
-                                                            lower(3), n, shift(3), TARGET, total, &
-                                                            upper(3)
-      INTEGER, ALLOCATABLE                               :: owner(:)
+      INTEGER                                            :: a, base(3), extent(3), i, j, k, n, &
+                                                            shift(3), TARGET, total
       LOGICAL                                            :: zero
-      LOGICAL, ALLOCATABLE                               :: active(:)
-      REAL(dp)                                           :: coefficient, fractional(3), moment(3, 3)
-      REAL(dp), ALLOCATABLE                              :: centers(:, :), q(:)
-      REAL(dp)                                           :: datom(3, layout%natom)
+      REAL(dp)                                           :: coefficient, fractional(3), &
+                                                            moment(3, 3), datom(3, layout%natom)
+      INTEGER                                            :: image_upper(3, layout%natom), &
+                                                            image_lower(3, layout%natom)
 
       CPASSERT(target_image >= 1 .AND. target_image <= layout%natom)
       CPASSERT(PRESENT(dweight_datom) .EQV. PRESENT(dweight_dstrain))
@@ -203,31 +201,40 @@ CONTAINS
       CALL seed_value(layout, target_image, grid_point - layout%atoms(:, target_image), weight, zero, .FALSE.)
       IF (zero) RETURN
 
+      ! Bound the contributing images once per base atom. The same bounds size the local arrays
+      ! and drive the evaluation below.
+      total = 0
       IF (layout%spherical_window) THEN
-         total = 0
          DO a = 1, layout%natom
             fractional = MATMUL(layout%inverse, grid_point - layout%atoms(:, a))
             CALL image_bounds_from_matrices(layout%cell, layout%inverse, layout%periodicity, &
                                             fractional, layout%window_outer, layout%image_cap, &
-                                            lower, upper)
-            total = total + MAX(0, upper(1) - lower(1) + 1)* &
-                    MAX(0, upper(2) - lower(2) + 1)*MAX(0, upper(3) - lower(3) + 1)
+                                            image_lower(:, a), image_upper(:, a))
+            total = total + MAX(0, image_upper(1, a) - image_lower(1, a) + 1)* &
+                    MAX(0, image_upper(2, a) - image_lower(2, a) + 1)* &
+                    MAX(0, image_upper(3, a) - image_lower(3, a) + 1)
          END DO
       ELSE
-         total = layout%nneighbor
-      END IF
-      ALLOCATE (q(total), centers(3, total), active(total), owner(total))
-      n = 0
-      TARGET = 0
-      IF (layout%spherical_window) THEN
+         extent = (image_shell + 1)*layout%periodicity
          DO a = 1, layout%natom
-            fractional = MATMUL(layout%inverse, grid_point - layout%atoms(:, a))
-            CALL image_bounds_from_matrices(layout%cell, layout%inverse, layout%periodicity, &
-                                            fractional, layout%window_outer, layout%image_cap, &
-                                            lower, upper)
-            DO k = lower(3), upper(3)
-               DO j = lower(2), upper(2)
-                  DO i = lower(1), upper(1)
+            base = NINT(MATMUL(layout%inverse, grid_point - layout%atoms(:, a)))*layout%periodicity
+            image_lower(:, a) = base - extent
+            image_upper(:, a) = base + extent
+            total = total + PRODUCT(2*extent + 1)
+         END DO
+      END IF
+
+      BLOCK
+         INTEGER                                            :: owner(total)
+         LOGICAL                                            :: active(total)
+         REAL(dp)                                           :: centers(3, total), q(total)
+
+         n = 0
+         TARGET = 0
+         DO a = 1, layout%natom
+            DO k = image_lower(3, a), image_upper(3, a)
+               DO j = image_lower(2, a), image_upper(2, a)
+                  DO i = image_lower(1, a), image_upper(1, a)
                      n = n + 1
                      shift = [i, j, k]
                      owner(n) = a
@@ -239,47 +246,29 @@ CONTAINS
                END DO
             END DO
          END DO
-      ELSE
-         extent = (image_shell + 1)*layout%periodicity
-         DO a = 1, layout%natom
-            base = NINT(MATMUL(layout%inverse, grid_point - layout%atoms(:, a)))*layout%periodicity
-            DO k = -extent(3), extent(3)
-               DO j = -extent(2), extent(2)
-                  DO i = -extent(1), extent(1)
-                     n = n + 1
-                     shift = base + [i, j, k]
-                     owner(n) = a
-                     centers(:, n) = layout%atoms(:, a) + MATMUL(layout%cell, REAL(shift, dp))
-                     CALL seed_value(layout, a, grid_point - centers(:, n), q(n), zero, .FALSE.)
-                     active(n) = .NOT. zero
-                     IF (a == target_image .AND. ALL(shift == 0)) TARGET = n
-                  END DO
-               END DO
+         CPASSERT(n == total)
+         CPASSERT(TARGET > 0)
+         IF (MAXVAL(q) < 1.e-200_dp) THEN
+            DO n = 1, total
+               q(n) = -HUGE(1.0_dp)
+               IF (.NOT. active(n)) CYCLE
+               CALL seed_value(layout, owner(n), grid_point - centers(:, n), q(n), zero, .TRUE.)
             END DO
-         END DO
-      END IF
-      CPASSERT(n == total)
-      CPASSERT(TARGET > 0)
-      IF (MAXVAL(q) < 1.e-200_dp) THEN
+            q = EXP(q - MAXVAL(q))
+         END IF
+         CPASSERT(SUM(q) > 0.0_dp)
+         q = q/SUM(q)
+         weight = q(TARGET)
+         IF (.NOT. PRESENT(dweight_datom)) RETURN
+         datom = 0.0_dp
+         moment = 0.0_dp
          DO n = 1, total
-            q(n) = -HUGE(1.0_dp)
-            IF (.NOT. active(n)) CYCLE
-            CALL seed_value(layout, owner(n), grid_point - centers(:, n), q(n), zero, .TRUE.)
+            coefficient = -weight*q(n)
+            IF (n == TARGET) coefficient = coefficient + weight
+            IF (coefficient == 0.0_dp) CYCLE
+            CALL seed_reverse(layout, owner(n), centers(:, n), grid_point, coefficient, datom, moment)
          END DO
-         q = EXP(q - MAXVAL(q))
-      END IF
-      CPASSERT(SUM(q) > 0.0_dp)
-      q = q/SUM(q)
-      weight = q(TARGET)
-      IF (.NOT. PRESENT(dweight_datom)) RETURN
-      datom = 0.0_dp
-      moment = 0.0_dp
-      DO n = 1, total
-         coefficient = -weight*q(n)
-         IF (n == TARGET) coefficient = coefficient + weight
-         IF (coefficient == 0.0_dp) CYCLE
-         CALL seed_reverse(layout, owner(n), centers(:, n), grid_point, coefficient, datom, moment)
-      END DO
+      END BLOCK
       dweight_datom = datom
       dweight_dstrain = moment
       DO a = 1, layout%natom
@@ -319,7 +308,7 @@ CONTAINS
    END SUBROUTINE periodic_atom_image_partition
 
 ! **************************************************************************************************
-!> \brief Compact quintic window in fractional coordinates.
+!> \brief Compact quintic window in fractional or Cartesian spherical coordinates.
 !> \param layout Cell geometry and periodic directions.
 !> \param x Cartesian displacement from the window center.
 !> \param value Window value.
@@ -378,7 +367,7 @@ CONTAINS
 !> \brief Isotropic logarithmic strain response of the spherical window radius.
 !> \param layout Cell geometry and window radii.
 !> \param r Cartesian distance from the window center.
-!> \return d(log window)/d(strain trace part), summed over equal inner/outer scaling.
+!> \return Isotropic d(log window)/d(strain) from the volume scaling of the window radii.
 ! **************************************************************************************************
    PURE FUNCTION window_radius_log_derivative(layout, r) RESULT(value)
       TYPE(skala_periodic_partition_type), INTENT(IN)    :: layout
@@ -471,7 +460,7 @@ CONTAINS
 !> \param point Cartesian evaluation point.
 !> \param coefficient Adjoint of the log seed after normalization.
 !> \param datom Accumulated base-atom derivatives.
-!> \param moment Accumulated center moment including explicit inverse-cell responses.
+!> \param moment Accumulated strain moment including explicit cell and window-radius responses.
 ! **************************************************************************************************
    SUBROUTINE seed_reverse(layout, atom, center, point, coefficient, datom, moment)
       TYPE(skala_periodic_partition_type), INTENT(IN)    :: layout

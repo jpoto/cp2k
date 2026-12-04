@@ -82,7 +82,6 @@ MODULE cell_types
 
    ! Public subroutines
    PUBLIC :: atom_grid_image_bounds, &
-             image_bounds_from_matrices, &
              cell_clone, &
              cell_copy, &
              cell_transform_input_cartesian, &
@@ -90,6 +89,7 @@ MODULE cell_types
              cell_release, &
              cell_retain, &
              get_cell, &
+             image_bounds_from_matrices, &
              minimum_image_weights, &
              parse_cell_line
 
