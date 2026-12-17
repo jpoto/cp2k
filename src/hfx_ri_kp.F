@@ -5928,6 +5928,18 @@ CONTAINS
    END SUBROUTINE hfx_ri_rotations_ready
 
 ! **************************************************************************************************
+!> \brief Whether the HFX orbital basis is the ADMM auxiliary basis.
+!> \param ri_data HFX RI data
+!> \return true when AO rotations must use kind_rotmat_aux
+! **************************************************************************************************
+   FUNCTION hfx_uses_aux_fit(ri_data) RESULT(use_aux)
+      TYPE(hfx_ri_type), INTENT(IN)                      :: ri_data
+      LOGICAL                                            :: use_aux
+
+      use_aux = TRIM(ri_data%orb_basis_type) == "AUX_FIT"
+   END FUNCTION hfx_uses_aux_fit
+
+! **************************************************************************************************
 !> \brief Gather all local blocks of a distributed matrix on every rank.
 !>        Blocks are returned as metadata (row, col, row size, col size) and flattened
 !>        column-major block data in the same order.
@@ -6037,18 +6049,15 @@ CONTAINS
                                                             kind_j, mynode, ncol, nrow, offset, &
                                                             owner, slot, ximg
       INTEGER(KIND=int_8), ALLOCATABLE, DIMENSION(:)     :: filled
-      INTEGER, ALLOCATABLE, DIMENSION(:, :)              :: meta
       INTEGER, DIMENSION(3)                              :: bcell, xcell
       LOGICAL                                            :: found
-      LOGICAL, ALLOCATABLE, DIMENSION(:)                 :: recreated
       REAL(dp), ALLOCATABLE, DIMENSION(:, :)             :: rblock, rot_work
-      REAL(dp), DIMENSION(:), POINTER                    :: data
       REAL(dp), DIMENSION(:, :), POINTER                 :: block, left_rot, right_rot
       TYPE(dbcsr_distribution_type)                      :: dist
+      TYPE(hfx_matrix_block_pool_type)                   :: pool
 
-      ALLOCATE (filled(hfx_block_mask_size(natom, nimg)), recreated(nimg))
+      ALLOCATE (filled(hfx_block_mask_size(natom, nimg)))
       filled(:) = 0_int_8
-      recreated(:) = .FALSE.
       DO b = 1, nimg
          IF (img_rep(b) /= b) CYCLE
          ! Create empty target matrices with the representative's distribution.
@@ -6058,17 +6067,18 @@ CONTAINS
             IF (i == b) CYCLE
             CALL dbcsr_release(t2c(i))
             CALL dbcsr_create(t2c(i), template=t2c(b), matrix_type=dbcsr_type_no_symmetry)
-            recreated(i) = .TRUE.
          END DO
-         CALL hfx_gather_matrix_blocks(t2c(b), meta, data)
+         CALL dbcsr_get_info(t2c(b), distribution=dist)
+         CALL dbcsr_distribution_get(dist, mynode=mynode)
+         CALL hfx_gather_matrix_blocks(t2c(b), pool%meta, pool%data)
          offset = 0
          bcell = kpoints%index_to_cell(:, b)
-         DO ib = 1, SIZE(meta, 2)
-            irow = meta(1, ib)
-            icol = meta(2, ib)
-            nrow = meta(3, ib)
-            ncol = meta(4, ib)
-            block(1:nrow, 1:ncol) => data(offset + 1:offset + nrow*ncol)
+         DO ib = 1, SIZE(pool%meta, 2)
+            irow = pool%meta(1, ib)
+            icol = pool%meta(2, ib)
+            nrow = pool%meta(3, ib)
+            ncol = pool%meta(4, ib)
+            block(1:nrow, 1:ncol) => pool%data(offset + 1:offset + nrow*ncol)
             offset = offset + nrow*ncol
             DO i = 1, nimg
                IF (img_rep(i) /= b) CYCLE
@@ -6100,8 +6110,6 @@ CONTAINS
                   DEALLOCATE (rot_work)
                END IF
 
-               CALL dbcsr_get_info(t2c(i), distribution=dist)
-               CALL dbcsr_distribution_get(dist, mynode=mynode)
                CALL dbcsr_get_stored_coordinates(t2c(i), ip, jp, owner)
                IF (owner == mynode) THEN
                   CALL dbcsr_put_block(t2c(i), ip, jp, rblock)
@@ -6111,14 +6119,14 @@ CONTAINS
             END DO
             NULLIFY (block)
          END DO
-         DEALLOCATE (meta, data)
-         NULLIFY (data)
+         DEALLOCATE (pool%meta, pool%data)
+         NULLIFY (pool%data)
       END DO
       DO i = 1, nimg
          CALL dbcsr_finalize(t2c(i))
          CALL dbcsr_filter(t2c(i), filter_eps)
       END DO
-      DEALLOCATE (filled, recreated)
+      DEALLOCATE (filled)
    END SUBROUTINE hfx_expand_2c_images
 
 ! **************************************************************************************************
@@ -6178,6 +6186,8 @@ CONTAINS
          DO xyz = 1, 3
             CALL hfx_gather_matrix_blocks(t2c_der(b, xyz), pools(xyz)%meta, pools(xyz)%data)
          END DO
+         CALL dbcsr_get_info(t2c_der(b, 1), distribution=dist)
+         CALL dbcsr_distribution_get(dist, mynode=mynode)
          ALLOCATE (off_xyz(natom, natom, 3), nr_xyz(natom, natom, 3), nc_xyz(natom, natom, 3))
          off_xyz = -1
          nr_xyz = 0
@@ -6252,8 +6262,6 @@ CONTAINS
                      DO xyz2 = 1, 3
                         outblock(:, :) = outblock(:, :) + rmap(xyz, xyz2)*rb(:, :, xyz2)
                      END DO
-                     CALL dbcsr_get_info(t2c_der(i, xyz), distribution=dist)
-                     CALL dbcsr_distribution_get(dist, mynode=mynode)
                      CALL dbcsr_get_stored_coordinates(t2c_der(i, xyz), ip, jp, owner)
                      IF (owner == mynode) THEN
                         CALL dbcsr_put_block(t2c_der(i, xyz), ip, jp, outblock)
@@ -6576,7 +6584,7 @@ CONTAINS
          END IF
          slot = op_slot(g)
          IF (slot > 0) THEN
-            IF (TRIM(ri_data%orb_basis_type) == "AUX_FIT") THEN
+            IF (hfx_uses_aux_fit(ri_data)) THEN
                IF (.NOT. ASSOCIATED(kpoints%kind_rotmat_aux)) RETURN
             ELSE
                IF (.NOT. ASSOCIATED(kpoints%kind_rotmat)) RETURN
@@ -6584,7 +6592,7 @@ CONTAINS
             IF (.NOT. ASSOCIATED(kpoints%kind_rotmat_ri)) RETURN
             DO iatom = 1, natom
                kind = kpoints%atype(iatom)
-               IF (TRIM(ri_data%orb_basis_type) == "AUX_FIT") THEN
+               IF (hfx_uses_aux_fit(ri_data)) THEN
                   IF (.NOT. ASSOCIATED(kpoints%kind_rotmat_aux(slot, kind)%rmat)) RETURN
                ELSE
                   IF (.NOT. ASSOCIATED(kpoints%kind_rotmat(slot, kind)%rmat)) RETURN
@@ -6643,6 +6651,8 @@ CONTAINS
 !> \param blk_ord_RI ...
 !> \param atom_first_RI ...
 !> \param check ...
+!> \note Retained for future atom-dependent-gauge reductions; current callers fall back to the
+!>       full image sum before enabling image symmetry when the gauge is atom-dependent.
 ! **************************************************************************************************
    SUBROUTINE hfx_3c_plan_general(ready, kpoints, ri_data, natom, nops, op_frac, op_map, &
                                   op_shift, op_slot, img_rep, nimg, nblk_RI, blk_atom_RI, &
@@ -6672,7 +6682,7 @@ CONTAINS
       DO g = 1, nops
          slot = op_slot(g)
          IF (slot <= 0) CYCLE
-         IF (TRIM(ri_data%orb_basis_type) == "AUX_FIT") THEN
+         IF (hfx_uses_aux_fit(ri_data)) THEN
             IF (.NOT. ASSOCIATED(kpoints%kind_rotmat_aux)) RETURN
          ELSE
             IF (.NOT. ASSOCIATED(kpoints%kind_rotmat)) RETURN
@@ -6680,7 +6690,7 @@ CONTAINS
          IF (.NOT. ASSOCIATED(kpoints%kind_rotmat_ri)) RETURN
          DO iatom = 1, natom
             kind = kpoints%atype(iatom)
-            IF (TRIM(ri_data%orb_basis_type) == "AUX_FIT") THEN
+            IF (hfx_uses_aux_fit(ri_data)) THEN
                IF (.NOT. ASSOCIATED(kpoints%kind_rotmat_aux(slot, kind)%rmat)) RETURN
             ELSE
                IF (.NOT. ASSOCIATED(kpoints%kind_rotmat(slot, kind)%rmat)) RETURN
@@ -6806,6 +6816,8 @@ CONTAINS
 !> \param atom_first_AO ...
 !> \param t3c ...
 !> \param filter_eps ...
+!> \note Retained for future atom-dependent-gauge reductions; current callers fall back to the
+!>       full image sum before enabling image symmetry when the gauge is atom-dependent.
 ! **************************************************************************************************
    SUBROUTINE hfx_expand_3c_images_general(kpoints, cell, ri_data, nimg, natom, img_rep, &
                                            op_frac, op_map, op_shift, op_slot, nops, nblk_RI, &
@@ -6927,6 +6939,8 @@ CONTAINS
 !> \param atom_first_AO ...
 !> \param t3c_der ...
 !> \param filter_eps ...
+!> \note Retained for future atom-dependent-gauge reductions; current callers fall back to the
+!>       full image sum before enabling image symmetry when the gauge is atom-dependent.
 ! **************************************************************************************************
    SUBROUTINE hfx_expand_3c_deriv_images_general(kpoints, cell, ri_data, nimg, natom, img_rep, &
                                                  op_frac, op_map, op_shift, op_slot, nops, nblk_RI, &
@@ -7094,7 +7108,7 @@ CONTAINS
          CPASSERT(ASSOCIATED(kpoints%kind_rotmat_ri(slot, kind)%rmat))
          rr => kpoints%kind_rotmat_ri(slot, kind)%rmat
          kind = kpoints%atype(iatom)
-         IF (TRIM(ri_data%orb_basis_type) == "AUX_FIT") THEN
+         IF (hfx_uses_aux_fit(ri_data)) THEN
             CPASSERT(ASSOCIATED(kpoints%kind_rotmat_aux))
             CPASSERT(ASSOCIATED(kpoints%kind_rotmat_aux(slot, kind)%rmat))
             ri => kpoints%kind_rotmat_aux(slot, kind)%rmat
@@ -7104,7 +7118,7 @@ CONTAINS
             ri => kpoints%kind_rotmat(slot, kind)%rmat
          END IF
          kind = kpoints%atype(jatom)
-         IF (TRIM(ri_data%orb_basis_type) == "AUX_FIT") THEN
+         IF (hfx_uses_aux_fit(ri_data)) THEN
             CPASSERT(ASSOCIATED(kpoints%kind_rotmat_aux))
             CPASSERT(ASSOCIATED(kpoints%kind_rotmat_aux(slot, kind)%rmat))
             rj => kpoints%kind_rotmat_aux(slot, kind)%rmat
@@ -7204,7 +7218,7 @@ CONTAINS
       TYPE(dbt_iterator_type)                            :: iter
 
       slot = op_slot(g)
-      use_aux = TRIM(ri_data%orb_basis_type) == "AUX_FIT"
+      use_aux = hfx_uses_aux_fit(ri_data)
       CALL dbt_iterator_start(iter, work)
       DO WHILE (dbt_iterator_blocks_left(iter))
          CALL dbt_iterator_next_block(iter, ind, blk_size=n)
