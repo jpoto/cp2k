@@ -6062,6 +6062,7 @@ CONTAINS
          END DO
          CALL hfx_gather_matrix_blocks(t2c(b), meta, data)
          offset = 0
+         bcell = kpoints%index_to_cell(:, b)
          DO ib = 1, SIZE(meta, 2)
             irow = meta(1, ib)
             icol = meta(2, ib)
@@ -6069,7 +6070,6 @@ CONTAINS
             ncol = meta(4, ib)
             block(1:nrow, 1:ncol) => data(offset + 1:offset + nrow*ncol)
             offset = offset + nrow*ncol
-            bcell = kpoints%index_to_cell(:, b)
             DO i = 1, nimg
                IF (img_rep(i) /= b) CYCLE
                IF (i == b) CYCLE
@@ -6109,8 +6109,10 @@ CONTAINS
                END IF
                DEALLOCATE (rblock)
             END DO
+            NULLIFY (block)
          END DO
          DEALLOCATE (meta, data)
+         NULLIFY (data)
       END DO
       DO i = 1, nimg
          CALL dbcsr_finalize(t2c(i))
@@ -6206,6 +6208,9 @@ CONTAINS
                      rs(:, :, :) = 0.0_dp
                      rb(:, :, :) = 0.0_dp
                      found_any = .TRUE.
+                  ELSE
+                     CPASSERT(nr_xyz(irow, icol, xyz) == ni)
+                     CPASSERT(nc_xyz(irow, icol, xyz) == nj)
                   END IF
                   offset = off_xyz(irow, icol, xyz)
                   block(1:ni, 1:nj) => pools(xyz)%data(offset + 1:offset + ni*nj)
@@ -6571,6 +6576,12 @@ CONTAINS
          END IF
          slot = op_slot(g)
          IF (slot > 0) THEN
+            IF (TRIM(ri_data%orb_basis_type) == "AUX_FIT") THEN
+               IF (.NOT. ASSOCIATED(kpoints%kind_rotmat_aux)) RETURN
+            ELSE
+               IF (.NOT. ASSOCIATED(kpoints%kind_rotmat)) RETURN
+            END IF
+            IF (.NOT. ASSOCIATED(kpoints%kind_rotmat_ri)) RETURN
             DO iatom = 1, natom
                kind = kpoints%atype(iatom)
                IF (TRIM(ri_data%orb_basis_type) == "AUX_FIT") THEN
@@ -6661,6 +6672,12 @@ CONTAINS
       DO g = 1, nops
          slot = op_slot(g)
          IF (slot <= 0) CYCLE
+         IF (TRIM(ri_data%orb_basis_type) == "AUX_FIT") THEN
+            IF (.NOT. ASSOCIATED(kpoints%kind_rotmat_aux)) RETURN
+         ELSE
+            IF (.NOT. ASSOCIATED(kpoints%kind_rotmat)) RETURN
+         END IF
+         IF (.NOT. ASSOCIATED(kpoints%kind_rotmat_ri)) RETURN
          DO iatom = 1, natom
             kind = kpoints%atype(iatom)
             IF (TRIM(ri_data%orb_basis_type) == "AUX_FIT") THEN
@@ -7074,17 +7091,26 @@ CONTAINS
          n2 = blk_size(2)
          n3 = blk_size(3)
          kind = kpoints%atype(katom)
+         CPASSERT(ASSOCIATED(kpoints%kind_rotmat_ri(slot, kind)%rmat))
          rr => kpoints%kind_rotmat_ri(slot, kind)%rmat
          kind = kpoints%atype(iatom)
          IF (TRIM(ri_data%orb_basis_type) == "AUX_FIT") THEN
+            CPASSERT(ASSOCIATED(kpoints%kind_rotmat_aux))
+            CPASSERT(ASSOCIATED(kpoints%kind_rotmat_aux(slot, kind)%rmat))
             ri => kpoints%kind_rotmat_aux(slot, kind)%rmat
          ELSE
+            CPASSERT(ASSOCIATED(kpoints%kind_rotmat))
+            CPASSERT(ASSOCIATED(kpoints%kind_rotmat(slot, kind)%rmat))
             ri => kpoints%kind_rotmat(slot, kind)%rmat
          END IF
          kind = kpoints%atype(jatom)
          IF (TRIM(ri_data%orb_basis_type) == "AUX_FIT") THEN
+            CPASSERT(ASSOCIATED(kpoints%kind_rotmat_aux))
+            CPASSERT(ASSOCIATED(kpoints%kind_rotmat_aux(slot, kind)%rmat))
             rj => kpoints%kind_rotmat_aux(slot, kind)%rmat
          ELSE
+            CPASSERT(ASSOCIATED(kpoints%kind_rotmat))
+            CPASSERT(ASSOCIATED(kpoints%kind_rotmat(slot, kind)%rmat))
             rj => kpoints%kind_rotmat(slot, kind)%rmat
          END IF
          CALL hfx_rotate_3c_block(block, rr(koff + 1:koff + n1, koff + 1:koff + n1), &
@@ -7128,14 +7154,20 @@ CONTAINS
          iatom = blk_atom_RI(rb)
          off = blk_off_RI(rb)
          kind = kpoints%atype(iatom)
+         CPASSERT(ASSOCIATED(kpoints%kind_rotmat_ri))
+         CPASSERT(ASSOCIATED(kpoints%kind_rotmat_ri(slot, kind)%rmat))
          r => kpoints%kind_rotmat_ri(slot, kind)%rmat(off + 1:off + n, off + 1:off + n)
       ELSE
          iatom = blk_atom_AO(ind)
          off = blk_off_AO(ind)
          kind = kpoints%atype(iatom)
          IF (use_aux) THEN
+            CPASSERT(ASSOCIATED(kpoints%kind_rotmat_aux))
+            CPASSERT(ASSOCIATED(kpoints%kind_rotmat_aux(slot, kind)%rmat))
             r => kpoints%kind_rotmat_aux(slot, kind)%rmat(off + 1:off + n, off + 1:off + n)
          ELSE
+            CPASSERT(ASSOCIATED(kpoints%kind_rotmat))
+            CPASSERT(ASSOCIATED(kpoints%kind_rotmat(slot, kind)%rmat))
             r => kpoints%kind_rotmat(slot, kind)%rmat(off + 1:off + n, off + 1:off + n)
          END IF
       END IF
@@ -7927,13 +7959,13 @@ CONTAINS
          mb_img = get_opp_index(b, qs_env)
          DO j = 1, natom
             DO i = 1, natom
-               IF (sparsity_pattern(i, j, b) >= 0) then
-                 CALL hfx_block_mask_set(present, i, j, b, natom)
-               end if
+               IF (sparsity_pattern(i, j, b) >= 0) THEN
+                  CALL hfx_block_mask_set(present, i, j, b, natom)
+               END IF
                IF (mb_img > 0 .AND. mb_img <= nimg) THEN
-                  IF (sparsity_pattern(j, i, mb_img) >= 0) then
-                    CALL hfx_block_mask_set(present, i, j, b, natom)
-                  end if
+                  IF (sparsity_pattern(j, i, mb_img) >= 0) THEN
+                     CALL hfx_block_mask_set(present, i, j, b, natom)
+                  END IF
                END IF
             END DO
          END DO
@@ -7947,9 +7979,9 @@ CONTAINS
             IF (b == r) THEN
                DO j = 1, natom
                   DO i = 1, natom
-                     IF (hfx_block_mask_test(present, i, j, r, natom)) then
-                       CALL hfx_block_mask_set(covered, i, j, r, natom)
-                     end if
+                     IF (hfx_block_mask_test(present, i, j, r, natom)) THEN
+                        CALL hfx_block_mask_set(covered, i, j, r, natom)
+                     END IF
                   END DO
                END DO
                CYCLE
@@ -7968,9 +8000,9 @@ CONTAINS
                      jp = op_map(j, g)
                   END IF
                   CALL hfx_image_from_cell(kpoints, xcell, ximg, found)
-                  IF (found .AND. ximg >= 1 .AND. ximg <= nimg) then
-                    CALL hfx_block_mask_set(covered, ip, jp, ximg, natom)
-                  end if
+                  IF (found .AND. ximg >= 1 .AND. ximg <= nimg) THEN
+                     CALL hfx_block_mask_set(covered, ip, jp, ximg, natom)
+                  END IF
                END DO
             END DO
          END DO

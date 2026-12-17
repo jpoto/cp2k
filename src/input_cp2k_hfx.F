@@ -621,7 +621,8 @@ CONTAINS
                           "that are symmetry equivalent are generated from one representative by "// &
                           "rotating the corresponding AO blocks. This is a strict contract: if an "// &
                           "operation does not map the geometry exactly, CP2K stops instead of "// &
-                          "silently using the full image sum.", &
+                          "silently using the full image sum. An atom-dependent extrapolation gauge "// &
+                          "falls back to the full image sum with a warning.", &
                           usage="KP_IMAGE_SYMMETRY {logical}", &
                           repeats=.FALSE., &
                           default_l_val=.FALSE.)

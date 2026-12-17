@@ -1,7 +1,7 @@
 &GLOBAL
   PRINT_LEVEL LOW
   PROJECT LiH_rhombohedral_admm_imgsym
-  RUN_TYPE ENERGY
+  RUN_TYPE ENERGY_FORCE
 &END GLOBAL
 
 &FORCE_EVAL
@@ -60,16 +60,20 @@
         &END INTERACTION_POTENTIAL
         &RI
           EPS_PGF_ORB 1.0E-5
+          KP_IMAGE_SYMMETRY TRUE
           MEMORY_CUT 2
           NGROUPS 2
           RI_METRIC IDENTITY
-          KP_IMAGE_SYMMETRY TRUE
         &END RI
       &END HF
       &XC_FUNCTIONAL NONE
       &END XC_FUNCTIONAL
     &END XC
   &END DFT
+  &PRINT
+    &FORCES ON
+    &END FORCES
+  &END PRINT
   &SUBSYS
     &CELL
       ABC 6.5 6.5 6.5

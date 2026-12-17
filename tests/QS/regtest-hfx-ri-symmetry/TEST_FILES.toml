@@ -34,5 +34,15 @@
   {matcher = "Atomic_force_2_y", tol = 1.0E-6, ref = 0.0},
   {matcher = "Atomic_force_2_z", tol = 1.0E-6, ref = 0.0}
 ]
-"LiH_rhombohedral_admm_kpsym.inp"  = [{matcher = "M011", tol = 1.0E-4, ref = -6.634963106684864}]
-"LiH_rhombohedral_admm_imgsym.inp" = [{matcher = "M011", tol = 1.0E-4, ref = -6.634963106382626}]
+"LiH_rhombohedral_admm_kpsym.inp"  = [
+  {matcher = "M011", tol = 1.0E-4, ref = -6.634963106684864},
+  {matcher = "Atomic_force_1_x", tol = 1.0E-2, ref = -3.27390597E-05},
+  {matcher = "Atomic_force_1_y", tol = 1.0E-2, ref = -1.89020019E-05},
+  {matcher = "Atomic_force_1_z", tol = 1.0E-2, ref = -1.33658156E-05}
+]
+"LiH_rhombohedral_admm_imgsym.inp" = [
+  {matcher = "M011", tol = 1.0E-4, ref = -6.634963106382626},
+  {matcher = "Atomic_force_1_x", tol = 1.0E-2, ref = -3.27390597E-05},
+  {matcher = "Atomic_force_1_y", tol = 1.0E-2, ref = -1.89020019E-05},
+  {matcher = "Atomic_force_1_z", tol = 1.0E-2, ref = -1.33658156E-05}
+]
