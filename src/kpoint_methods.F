@@ -88,10 +88,8 @@ MODULE kpoint_methods
                                               kp_transform_plan_type,&
                                               rskp_transform
    USE kpoint_types,                    ONLY: &
-        find_kpoint_rotation_slot, get_kpoint_info, k_grid_to_cell_phase_type, kind_rotmat_type, &
-        kpoint_env_create, kpoint_env_p_type, kpoint_env_type, kpoint_star_type, &
-        kpoint_sym_create, kpoint_sym_type, kpoint_type, kp_density_group_type, &
-        kp_symmetry_op_type
+        find_kpoint_rotation_slot, get_kpoint_info, kp_density_group_type, kp_symmetry_op_type, &
+        kpoint_env_type, kpoint_star_type, kpoint_sym_create, kpoint_sym_type, kpoint_type
    USE local_gemm_api,                  ONLY: LOCAL_GEMM_PU_GPU,&
                                               LOCAL_GEMM_PU_HOST,&
                                               local_gemm_ctxt_type
@@ -138,7 +136,8 @@ MODULE kpoint_methods
 
    CHARACTER(LEN=*), PARAMETER, PRIVATE :: moduleN = 'kpoint_methods'
 
-   PUBLIC :: kpoint_initialize, kpoint_env_initialize, kpoint_initialize_mos, kpoint_initialize_mo_set
+   PUBLIC :: kpoint_initialize, kpoint_env_initialize, kpoint_initialize_mos, &
+             kpoint_initialize_mo_set
    PUBLIC :: kpoint_init_cell_index, kpoint_set_mo_occupation
    PUBLIC :: kpoint_star_create, kpoint_star_density, kpoint_star_operator
    PUBLIC :: kpoint_smearing_edge_status
@@ -2608,6 +2607,9 @@ CONTAINS
 
 ! **************************************************************************************************
 !> \brief Copy (rather than rebuild) cached density-group metadata.
+!> \param src ...
+!> \param cache ...
+!> \param variant ...
 ! **************************************************************************************************
    SUBROUTINE kp_density_groups_store(src, cache, variant)
       TYPE(kp_density_group_type), INTENT(IN)            :: src(:)
@@ -2634,6 +2636,12 @@ CONTAINS
       END DO
    END SUBROUTINE kp_density_groups_store
 
+! **************************************************************************************************
+!> \brief ...
+!> \param cache ...
+!> \param variant ...
+!> \param dst ...
+! **************************************************************************************************
    SUBROUTINE kp_density_groups_load(cache, variant, dst)
       TYPE(kp_density_group_type), INTENT(IN)            :: cache(:, :)
       INTEGER, INTENT(IN)                                :: variant
@@ -2659,9 +2667,15 @@ CONTAINS
       END DO
    END SUBROUTINE kp_density_groups_load
 
+! **************************************************************************************************
+!> \brief ...
+!> \param src ...
+!> \param dst ...
+! **************************************************************************************************
    SUBROUTINE kp_density_groups_copy_i1(src, dst)
       INTEGER, ALLOCATABLE, INTENT(IN)                   :: src(:)
       INTEGER, ALLOCATABLE, INTENT(INOUT)                :: dst(:)
+
       IF (ALLOCATED(dst)) DEALLOCATE (dst)
       IF (ALLOCATED(src)) THEN
          ALLOCATE (dst(SIZE(src)))
@@ -2669,9 +2683,15 @@ CONTAINS
       END IF
    END SUBROUTINE kp_density_groups_copy_i1
 
+! **************************************************************************************************
+!> \brief ...
+!> \param src ...
+!> \param dst ...
+! **************************************************************************************************
    SUBROUTINE kp_density_groups_copy_r1(src, dst)
       REAL(KIND=dp), ALLOCATABLE, INTENT(IN)             :: src(:)
       REAL(KIND=dp), ALLOCATABLE, INTENT(INOUT)          :: dst(:)
+
       IF (ALLOCATED(dst)) DEALLOCATE (dst)
       IF (ALLOCATED(src)) THEN
          ALLOCATE (dst(SIZE(src)))
@@ -2679,9 +2699,15 @@ CONTAINS
       END IF
    END SUBROUTINE kp_density_groups_copy_r1
 
+! **************************************************************************************************
+!> \brief ...
+!> \param src ...
+!> \param dst ...
+! **************************************************************************************************
    SUBROUTINE kp_density_groups_copy_r2(src, dst)
       REAL(KIND=dp), ALLOCATABLE, INTENT(IN)             :: src(:, :)
       REAL(KIND=dp), ALLOCATABLE, INTENT(INOUT)          :: dst(:, :)
+
       IF (ALLOCATED(dst)) DEALLOCATE (dst)
       IF (ALLOCATED(src)) THEN
          ALLOCATE (dst(SIZE(src, 1), SIZE(src, 2)))
