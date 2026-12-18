@@ -130,6 +130,7 @@ MODULE hfx_ri_kp
 
    LOGICAL, SAVE, PRIVATE :: force_gauge_warned = .FALSE.
    LOGICAL, SAVE, PRIVATE :: image_gauge_warned = .FALSE.
+   LOGICAL, SAVE, PRIVATE :: image_no_symmetry_warned = .FALSE.
    ! Fractional-coordinate residual above which the atom mapping is not a symmetry.
    REAL(dp), PARAMETER, PRIVATE :: hfx_image_symmetry_eps = 1.0E-8_dp
    ! Bits per INTEGER(int_8) word in the compact image-expansion block masks.
@@ -300,6 +301,13 @@ CONTAINS
       img_inv(:) = .FALSE.
       ALLOCATE (op_slot(1), op_frac(3, 3, 1), op_map(1, 1), op_shift(3, 1, 1))
       image_sym_usable = .FALSE.
+      IF (use_image_sym .AND. .NOT. hfx_kpoint_symmetry_available(kpoints)) THEN
+         IF (.NOT. image_no_symmetry_warned) THEN
+            CPWARN("KP_IMAGE_SYMMETRY: no k-point symmetry operations; using full image sum")
+            image_no_symmetry_warned = .TRUE.
+         END IF
+         use_image_sym = .FALSE.
+      END IF
       IF (use_image_sym) THEN
          CALL hfx_ri_basis_rotations(qs_env, ri_data, rebuild=.TRUE.)
          CALL hfx_get_image_symmetry(ri_data, kpoints, cell, nimg, natom, img_rep, img_op, img_inv, nops, &
@@ -700,6 +708,13 @@ CONTAINS
       img_op(:) = 0
       img_inv(:) = .FALSE.
       ALLOCATE (op_slot(1), op_frac(3, 3, 1), op_map(1, 1), op_shift(3, 1, 1))
+      IF (use_image_sym .AND. .NOT. hfx_kpoint_symmetry_available(kpoints)) THEN
+         IF (.NOT. image_no_symmetry_warned) THEN
+            CPWARN("KP_IMAGE_SYMMETRY: no k-point symmetry operations; using full image sum")
+            image_no_symmetry_warned = .TRUE.
+         END IF
+         use_image_sym = .FALSE.
+      END IF
       IF (use_image_sym) THEN
          CALL hfx_get_image_symmetry(ri_data, kpoints, cell, nimg, natom, img_rep, img_op, img_inv, nops, &
                                      op_frac, op_map, op_shift, op_slot, .TRUE., image_sym_usable)
@@ -5253,7 +5268,7 @@ CONTAINS
                                                             use_3c_deriv_image, use_image_sym
       LOGICAL, ALLOCATABLE, DIMENSION(:)                 :: do_3c_deriv_image, do_deriv_image, &
                                                             img_inv
-      REAL(dp)                                           :: build_filter_eps, occ
+      REAL(dp)                                           :: build_filter_eps, build_filter_eps_2c, occ
       TYPE(cell_type), POINTER                           :: cell
       TYPE(dbcsr_distribution_type)                      :: dbcsr_dist
       TYPE(dbcsr_type)                                   :: dbcsr_template
@@ -5305,6 +5320,13 @@ CONTAINS
       img_inv(:) = .FALSE.
       ALLOCATE (op_slot(1), op_frac(3, 3, 1), op_map(1, 1), op_shift(3, 1, 1))
       image_sym_usable = .FALSE.
+      IF (use_image_sym .AND. .NOT. hfx_kpoint_symmetry_available(kpoints)) THEN
+         IF (.NOT. image_no_symmetry_warned) THEN
+            CPWARN("KP_IMAGE_SYMMETRY: no k-point symmetry operations; using full image sum")
+            image_no_symmetry_warned = .TRUE.
+         END IF
+         use_image_sym = .FALSE.
+      END IF
       IF (use_image_sym) THEN
          CALL hfx_ri_basis_rotations(qs_env, ri_data)
          CALL hfx_get_image_symmetry(ri_data, kpoints, cell, nimg, natom, img_rep, img_op, img_inv, nops, &
@@ -5355,6 +5377,8 @@ CONTAINS
       ! them; every image is filtered at the regular threshold after the expansion.
       build_filter_eps = ri_data%filter_eps
       IF (use_3c_deriv_image) build_filter_eps = 1.0E-3_dp*ri_data%filter_eps
+      build_filter_eps_2c = ri_data%filter_eps_2c
+      IF (use_image_sym) build_filter_eps_2c = 1.0E-3_dp*ri_data%filter_eps_2c
 
       !Dealing with the 3c derivatives
       nthreads = 1
@@ -5506,7 +5530,7 @@ CONTAINS
       !HFX potential derivatives
       CALL build_2c_neighbor_lists(nl_2c, basis_set_RI, basis_set_RI, ri_data%hfx_pot, &
                                    "HFX_2c_nl_pot", qs_env, sym_ij=.FALSE., dist_2d=dist_2d)
-      CALL build_2c_derivatives(mat_der_pot, ri_data%filter_eps_2c, qs_env, nl_2c, &
+      CALL build_2c_derivatives(mat_der_pot, build_filter_eps_2c, qs_env, nl_2c, &
                                 basis_set_RI, basis_set_RI, ri_data%hfx_pot, do_kpoints=.TRUE., &
                                 do_image=do_deriv_image)
       CALL release_neighbor_list_sets(nl_2c)
@@ -5518,7 +5542,7 @@ CONTAINS
       !RI metric derivatives
       CALL build_2c_neighbor_lists(nl_2c, basis_set_RI, basis_set_RI, ri_data%ri_metric, &
                                    "HFX_2c_nl_pot", qs_env, sym_ij=.FALSE., dist_2d=dist_2d)
-      CALL build_2c_derivatives(mat_der_metric, ri_data%filter_eps_2c, qs_env, nl_2c, &
+      CALL build_2c_derivatives(mat_der_metric, build_filter_eps_2c, qs_env, nl_2c, &
                                 basis_set_RI, basis_set_RI, ri_data%ri_metric, do_kpoints=.TRUE., &
                                 do_image=do_deriv_image)
       CALL release_neighbor_list_sets(nl_2c)
@@ -6020,6 +6044,32 @@ CONTAINS
 
       use_aux = TRIM(ri_data%orb_basis_type) == "AUX_FIT"
    END FUNCTION hfx_uses_aux_fit
+
+! **************************************************************************************************
+!> \brief Whether the k-point environment has any applied point-group symmetry operations.
+!> \param kpoints ...
+!> \return true when at least one symmetry operation is available
+! **************************************************************************************************
+   FUNCTION hfx_kpoint_symmetry_available(kpoints) RESULT(available)
+      TYPE(kpoint_type), POINTER                         :: kpoints
+      LOGICAL                                            :: available
+
+      INTEGER                                            :: ik
+      TYPE(kpoint_sym_type), POINTER                     :: kpsym
+
+      available = .FALSE.
+      IF (.NOT. ASSOCIATED(kpoints)) RETURN
+      IF (.NOT. ASSOCIATED(kpoints%kp_sym)) RETURN
+      DO ik = 1, kpoints%nkp
+         IF (.NOT. ASSOCIATED(kpoints%kp_sym(ik)%kpoint_sym)) CYCLE
+         kpsym => kpoints%kp_sym(ik)%kpoint_sym
+         IF (.NOT. kpsym%apply_symmetry) CYCLE
+         IF (SIZE(kpsym%rotp) > 0) THEN
+            available = .TRUE.
+            RETURN
+         END IF
+      END DO
+   END FUNCTION hfx_kpoint_symmetry_available
 
 ! **************************************************************************************************
 !> \brief Return cached image-symmetry metadata, rebuilding it only when needed.

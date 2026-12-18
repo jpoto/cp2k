@@ -619,13 +619,15 @@ CONTAINS
                           description="Use the crystal point group to reduce the number of real-space "// &
                           "image cells in the K-point RI-HFX exchange matrix build. Only image cells "// &
                           "that are symmetry equivalent are generated from one representative by "// &
-                          "rotating the corresponding AO blocks. This is a strict contract: if an "// &
+                          "rotating the corresponding AO blocks. Enabled by default; set to FALSE to "// &
+                          "deactivate image symmetry. This is a strict contract: if an "// &
                           "operation does not map the geometry exactly, CP2K stops instead of "// &
-                          "silently using the full image sum. An atom-dependent extrapolation gauge "// &
-                          "falls back to the full image sum with a warning.", &
+                          "silently using the full image sum. If no k-point symmetry operations "// &
+                          "are available, or for an atom-dependent extrapolation gauge, the full "// &
+                          "image sum is used with a warning.", &
                           usage="KP_IMAGE_SYMMETRY {logical}", &
                           repeats=.FALSE., &
-                          default_l_val=.FALSE.)
+                          default_l_val=.TRUE.)
       CALL section_add_keyword(section, keyword)
       CALL keyword_release(keyword)
 

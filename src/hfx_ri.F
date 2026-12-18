@@ -470,7 +470,8 @@ CONTAINS
       INTEGER, CONTIGUOUS, DIMENSION(:), POINTER         :: col_bsize, row_bsize
       INTEGER, DIMENSION(3)                              :: pcoord, pdims
       LOGICAL                                            :: converged, do_kpoints_prv, image_sym_active
-      REAL(dp)                                           :: build_filter_eps, max_ev, min_ev, occ, RI_range
+      REAL(dp)                                           :: build_filter_eps, build_filter_eps_2c, max_ev, min_ev, &
+                                                            occ, RI_range
       TYPE(atomic_kind_type), DIMENSION(:), POINTER      :: atomic_kind_set
       TYPE(dbcsr_distribution_type)                      :: dbcsr_dist
       TYPE(dbt_distribution_type)                        :: t_dist
@@ -712,7 +713,13 @@ CONTAINS
 
       CALL dbcsr_distribution_release(dbcsr_dist)
 
-      CALL build_2c_integrals(t_2c_int_pot, ri_data%filter_eps_2c, qs_env, nl_2c_pot, basis_set_RI, basis_set_RI, &
+      ! Keep sub-threshold representative blocks so an equivalent rotated image can retain them;
+      ! the expanded images are filtered at the regular threshold afterwards.
+      build_filter_eps_2c = ri_data%filter_eps_2c
+      IF (PRESENT(do_2c_image)) THEN
+         IF (.NOT. ALL(do_2c_image)) build_filter_eps_2c = 1.0E-3_dp*ri_data%filter_eps_2c
+      END IF
+      CALL build_2c_integrals(t_2c_int_pot, build_filter_eps_2c, qs_env, nl_2c_pot, basis_set_RI, basis_set_RI, &
                               ri_data%hfx_pot, do_kpoints=do_kpoints_prv, do_hfx_kpoints=do_kpoints_prv, &
                               do_image=do_2c_image)
       CALL release_neighbor_list_sets(nl_2c_pot)
@@ -722,7 +729,7 @@ CONTAINS
                                       "HFX_2c_nl_RI", qs_env, sym_ij=.NOT. do_kpoints_prv, &
                                       dist_2d=dist_2d)
 
-         CALL build_2c_integrals(t_2c_int_RI, ri_data%filter_eps_2c, qs_env, nl_2c_RI, basis_set_RI, basis_set_RI, &
+         CALL build_2c_integrals(t_2c_int_RI, build_filter_eps_2c, qs_env, nl_2c_RI, basis_set_RI, basis_set_RI, &
                                  ri_data%ri_metric, do_kpoints=do_kpoints_prv, do_hfx_kpoints=do_kpoints_prv, &
                                  do_image=do_2c_image)
 
