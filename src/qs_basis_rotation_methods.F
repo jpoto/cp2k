@@ -139,6 +139,30 @@ CONTAINS
                END DO
             END IF
          END DO
+         IF (kpoints%full_symmetry%nops > 0 .AND. &
+             ALLOCATED(kpoints%full_symmetry%rot) .AND. &
+             ALLOCATED(kpoints%full_symmetry%slot)) THEN
+            DO irot = 1, kpoints%full_symmetry%nops
+               ira = kpoints%full_symmetry%slot(irot)
+               IF (ira <= 0 .OR. ira > nrot) CYCLE
+               IF (ASSOCIATED(rotmat_store(ira, 1)%rmat)) CYCLE
+               rotmat(1:3, 1:3) = kpoints%full_symmetry%rot(:, :, irot)
+               CALL calculate_rotmat(orbrot, rotmat, lval)
+               IF (dft_control%qs_control%method_id == do_method_dftb) THEN
+                  DO ikind = 1, nkind
+                     CALL get_qs_kind(qs_kind_set(ikind), dftb_parameter=dftb_parameter)
+                     NULLIFY (rotmat_store(ira, ikind)%rmat)
+                     CALL set_rotmat_dftb(rotmat_store(ira, ikind)%rmat, orbrot, dftb_parameter)
+                  END DO
+               ELSE
+                  DO ikind = 1, nkind
+                     CALL get_qs_kind(qs_kind_set(ikind), basis_set=orb_basis, basis_type=my_basis)
+                     NULLIFY (rotmat_store(ira, ikind)%rmat)
+                     CALL set_rotmat_basis(rotmat_store(ira, ikind)%rmat, orbrot, orb_basis)
+                  END DO
+               END IF
+            END DO
+         END IF
          CALL release_rotmat(orbrot)
       END IF
 

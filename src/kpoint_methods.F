@@ -89,8 +89,8 @@ MODULE kpoint_methods
                                               rskp_transform
    USE kpoint_types,                    ONLY: &
         find_kpoint_rotation_slot, get_kpoint_info, k_grid_to_cell_phase_type, &
-        kp_density_group_type, kp_symmetry_op_type, kpoint_env_type, kpoint_star_type, &
-        kpoint_sym_create, kpoint_sym_type, kpoint_type
+        kp_density_group_type, kp_symmetry_op_type, kpoint_env_type, kpoint_full_symmetry_clear, &
+        kpoint_star_type, kpoint_sym_create, kpoint_sym_type, kpoint_type
    USE local_gemm_api,                  ONLY: LOCAL_GEMM_PU_GPU,&
                                               LOCAL_GEMM_PU_HOST,&
                                               local_gemm_ctxt_type
@@ -561,6 +561,70 @@ CONTAINS
    END SUBROUTINE kp_symmetry_import
 
 ! **************************************************************************************************
+!> \brief Retain the complete crystallographic operation set from crys_sym.
+!> \param kpoint k-point environment
+!> \param crys_sym crystallographic symmetry data
+!> \param natom number of atoms
+!> \param scoord scaled atomic coordinates
+!> \param agauge periodic-image gauge of each atom
+!> \param srot_cache scaled-coordinate rotations
+!> \param frot_cache integer direct-lattice rotations
+! **************************************************************************************************
+   SUBROUTINE kp_full_symmetry_import(kpoint, crys_sym, natom, scoord, agauge, srot_cache, frot_cache)
+
+      TYPE(kpoint_type), POINTER                         :: kpoint
+      TYPE(csym_type), INTENT(IN)                        :: crys_sym
+      INTEGER, INTENT(IN)                                :: natom
+      REAL(KIND=dp), INTENT(IN)                          :: scoord(:, :)
+      INTEGER, INTENT(IN)                                :: agauge(:, :)
+      REAL(KIND=dp), ALLOCATABLE, INTENT(IN)             :: srot_cache(:, :, :)
+      INTEGER, ALLOCATABLE, INTENT(IN)                   :: frot_cache(:, :, :)
+
+      INTEGER                                            :: ic, j, nops
+      INTEGER, DIMENSION(3)                              :: fcell
+      INTEGER, DIMENSION(3, 3)                           :: frot
+      REAL(KIND=dp), DIMENSION(3)                        :: diff, srot
+      REAL(KIND=dp), DIMENSION(3, 3)                     :: srotmat
+
+      CALL kpoint_full_symmetry_clear(kpoint%full_symmetry)
+      IF (.NOT. kpoint%symmetry) RETURN
+      IF (crys_sym%nrtot <= 0 .OR. crys_sym%fullgrid .OR. &
+          crys_sym%istriz /= 1 .OR. crys_sym%inversion_only) RETURN
+      IF (.NOT. ASSOCIATED(kpoint%ibrot)) RETURN
+      IF (.NOT. ALLOCATED(srot_cache) .OR. .NOT. ALLOCATED(frot_cache)) RETURN
+
+      nops = crys_sym%nrtot
+      ALLOCATE (kpoint%full_symmetry%frac(3, 3, nops), &
+                kpoint%full_symmetry%rot(3, 3, nops), &
+                kpoint%full_symmetry%map(natom, nops), &
+                kpoint%full_symmetry%shift(3, natom, nops), &
+                kpoint%full_symmetry%slot(nops), &
+                kpoint%full_symmetry%error(nops))
+      kpoint%full_symmetry%nops = nops
+      kpoint%full_symmetry%error(:) = 0.0_dp
+
+      DO ic = 1, nops
+         kpoint%full_symmetry%frac(:, :, ic) = frot_cache(:, :, ic)
+         kpoint%full_symmetry%rot(:, :, ic) = crys_sym%rt(:, :, ic)
+         kpoint%full_symmetry%map(:, ic) = crys_sym%f0(1:natom, ic)
+         kpoint%full_symmetry%slot(ic) = find_kpoint_rotation_slot(kpoint, crys_sym%ibrot(ic))
+         srotmat(1:3, 1:3) = srot_cache(:, :, ic)
+         frot(1:3, 1:3) = frot_cache(:, :, ic)
+         DO j = 1, natom
+            srot(1:3) = MATMUL(srotmat, scoord(1:3, j)) + crys_sym%vt(1:3, ic)
+            fcell(1:3) = NINT(srot(1:3) - scoord(1:3, kpoint%full_symmetry%map(j, ic)))
+            kpoint%full_symmetry%shift(1:3, j, ic) = fcell(1:3) + &
+                                                     MATMUL(frot, agauge(1:3, j)) - &
+                                                     agauge(1:3, kpoint%full_symmetry%map(j, ic))
+            diff(1:3) = srot(1:3) - scoord(1:3, kpoint%full_symmetry%map(j, ic)) - &
+                        REAL(fcell(1:3), KIND=dp)
+            kpoint%full_symmetry%error(ic) = MAX(kpoint%full_symmetry%error(ic), NORM2(diff(1:3)))
+         END DO
+      END DO
+
+   END SUBROUTINE kp_full_symmetry_import
+
+! **************************************************************************************************
 !> \brief Generate the kpoints and initialize the kpoint environment
 !> \param kpoint       The kpoint environment
 !> \param particle_set Particle types and coordinates
@@ -696,6 +760,7 @@ CONTAINS
             ALLOCATE (kpoint%ibrot(ns))
             kpoint%ibrot(1:ns) = crys_sym%ibrot(1:ns)
          END IF
+         CALL kp_full_symmetry_import(kpoint, crys_sym, natom, scoord, agauge, srot_cache, frot_cache)
 
          CALL release_csym_type(crys_sym)
          DEALLOCATE (scoord, atype)
@@ -811,6 +876,7 @@ CONTAINS
             END DO
             ALLOCATE (kpoint%ibrot(ns))
             kpoint%ibrot(1:ns) = crys_sym%ibrot(1:ns)
+            CALL kp_full_symmetry_import(kpoint, crys_sym, natom, scoord, agauge, srot_cache, frot_cache)
 
             CALL release_csym_type(crys_sym)
             DEALLOCATE (scoord, atype)

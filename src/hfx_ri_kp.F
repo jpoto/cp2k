@@ -1256,6 +1256,13 @@ CONTAINS
       img_op(:) = 0
       img_inv(:) = .FALSE.
       ALLOCATE (op_slot(1), op_frac(3, 3, 1), op_map(1, 1), op_shift(3, 1, 1))
+      IF (use_image_sym .AND. .NOT. hfx_kpoint_symmetry_available(kpoints)) THEN
+         IF (.NOT. image_no_symmetry_warned) THEN
+            CPWARN("KP_IMAGE_SYMMETRY: no k-point symmetry operations; using full image sum")
+            image_no_symmetry_warned = .TRUE.
+         END IF
+         use_image_sym = .FALSE.
+      END IF
       IF (use_image_sym) THEN
          CALL hfx_get_image_symmetry(ri_data, kpoints, cell, nimg, natom, img_rep, img_op, img_inv, nops, &
                                      op_frac, op_map, op_shift, op_slot, .TRUE., image_sym_usable)
@@ -5952,6 +5959,22 @@ CONTAINS
             END DO
             IF (.NOT. ready) EXIT
          END DO
+         IF (ready .AND. ALLOCATED(kpoints%full_symmetry%slot)) THEN
+            DO j = 1, MIN(kpoints%full_symmetry%nops, SIZE(kpoints%full_symmetry%slot))
+               IF (kpoints%full_symmetry%slot(j) <= 0 .OR. &
+                   kpoints%full_symmetry%slot(j) > SIZE(kpoints%kind_rotmat_ri, 1)) THEN
+                  ready = .FALSE.
+                  EXIT
+               END IF
+               DO i = 1, SIZE(kpoints%kind_rotmat_ri, 2)
+                  IF (.NOT. ASSOCIATED(kpoints%kind_rotmat_ri(kpoints%full_symmetry%slot(j), i)%rmat)) THEN
+                     ready = .FALSE.
+                     EXIT
+                  END IF
+               END DO
+               IF (.NOT. ready) EXIT
+            END DO
+         END IF
          IF (ready) RETURN
       END IF
       CALL qs_basis_rotation(qs_env, kpoints, basis_type=ri_data%ri_basis_type, storage_type="RI")
@@ -6065,6 +6088,12 @@ CONTAINS
 
       available = .FALSE.
       IF (.NOT. ASSOCIATED(kpoints)) RETURN
+      IF (ALLOCATED(kpoints%full_symmetry%frac)) THEN
+         IF (kpoints%full_symmetry%nops > 0) THEN
+            available = .TRUE.
+            RETURN
+         END IF
+      END IF
       IF (.NOT. ASSOCIATED(kpoints%kp_sym)) RETURN
       DO ik = 1, kpoints%nkp
          IF (.NOT. ASSOCIATED(kpoints%kp_sym(ik)%kpoint_sym)) CYCLE
@@ -8108,53 +8137,87 @@ CONTAINS
       IF (kpoints%nkp <= 0) RETURN
       natom = SIZE(kpoints%atype)
 
-      nmax = 0
-      DO ik = 1, kpoints%nkp
-         IF (.NOT. ASSOCIATED(kpoints%kp_sym(ik)%kpoint_sym)) CYCLE
-         kpsym => kpoints%kp_sym(ik)%kpoint_sym
-         IF (kpsym%apply_symmetry) nmax = nmax + SIZE(kpsym%rotp)
-      END DO
-      IF (nmax < 1) RETURN
-
-      ALLOCATE (frac_t(3, 3, nmax), shift_t(3, natom, nmax), map_t(natom, nmax), slot_t(nmax))
-      ALLOCATE (err_t(nmax))
-      err_t(:) = 0.0_dp
-      DO ik = 1, kpoints%nkp
-         IF (.NOT. ASSOCIATED(kpoints%kp_sym(ik)%kpoint_sym)) CYCLE
-         kpsym => kpoints%kp_sym(ik)%kpoint_sym
-         IF (.NOT. kpsym%apply_symmetry) CYCLE
-         DO is = 1, SIZE(kpsym%rotp)
-            rfrac = NINT(MATMUL(cell%h_inv, MATMUL(kpsym%rot(:, :, is), cell%hmat)))
-            duplicate = .FALSE.
-            DO g = 1, nops
-               IF (ALL(frac_t(:, :, g) == rfrac) .AND. &
-                   ALL(map_t(:, g) == kpsym%f0(:, is)) .AND. &
-                   ALL(shift_t(:, :, g) == kpsym%fcell_gauge(:, :, is))) THEN
-                  duplicate = .TRUE.
-                  sym_err = 0.0_dp
-                  IF (ASSOCIATED(kpsym%sym_error)) THEN
-                     IF (is <= SIZE(kpsym%sym_error)) sym_err = kpsym%sym_error(is)
-                  END IF
-                  err_t(g) = MAX(err_t(g), sym_err)
-                  EXIT
-               END IF
-            END DO
-            IF (duplicate) CYCLE
-            rot_slot = find_kpoint_rotation_slot(kpoints, kpsym%rotp(is))
-            IF (rot_slot <= 0) RETURN
-            nops = nops + 1
-            frac_t(:, :, nops) = rfrac
-            map_t(:, nops) = kpsym%f0(:, is)
-            shift_t(:, :, nops) = kpsym%fcell_gauge(:, :, is)
-            sym_err = 0.0_dp
-            IF (ASSOCIATED(kpsym%sym_error)) THEN
-               IF (is <= SIZE(kpsym%sym_error)) sym_err = kpsym%sym_error(is)
-            END IF
-            err_t(nops) = sym_err
-            slot_t(nops) = rot_slot
+      IF (kpoints%full_symmetry%nops > 0 .AND. &
+          ALLOCATED(kpoints%full_symmetry%frac) .AND. &
+          ALLOCATED(kpoints%full_symmetry%map) .AND. &
+          ALLOCATED(kpoints%full_symmetry%shift) .AND. &
+          ALLOCATED(kpoints%full_symmetry%slot) .AND. &
+          ALLOCATED(kpoints%full_symmetry%error)) THEN
+         nops = kpoints%full_symmetry%nops
+         IF (SIZE(kpoints%full_symmetry%frac, 1) /= 3 .OR. &
+             SIZE(kpoints%full_symmetry%frac, 2) /= 3 .OR. &
+             SIZE(kpoints%full_symmetry%frac, 3) < nops .OR. &
+             SIZE(kpoints%full_symmetry%map, 1) /= natom .OR. &
+             SIZE(kpoints%full_symmetry%map, 2) < nops .OR. &
+             SIZE(kpoints%full_symmetry%shift, 1) /= 3 .OR. &
+             SIZE(kpoints%full_symmetry%shift, 2) /= natom .OR. &
+             SIZE(kpoints%full_symmetry%shift, 3) < nops .OR. &
+             SIZE(kpoints%full_symmetry%slot) < nops .OR. &
+             SIZE(kpoints%full_symmetry%error) < nops) THEN
+            nops = 0
+            RETURN
+         END IF
+         ALLOCATE (frac_t(3, 3, nops), shift_t(3, natom, nops), map_t(natom, nops), slot_t(nops))
+         ALLOCATE (err_t(nops))
+         frac_t(:, :, 1:nops) = kpoints%full_symmetry%frac(:, :, 1:nops)
+         map_t(:, 1:nops) = kpoints%full_symmetry%map(:, 1:nops)
+         shift_t(:, :, 1:nops) = kpoints%full_symmetry%shift(:, :, 1:nops)
+         slot_t(1:nops) = kpoints%full_symmetry%slot(1:nops)
+         err_t(1:nops) = kpoints%full_symmetry%error(1:nops)
+         IF (ANY(slot_t(1:nops) <= 0)) THEN
+            DEALLOCATE (frac_t, shift_t, map_t, slot_t, err_t)
+            nops = 0
+            RETURN
+         END IF
+      ELSE
+         nmax = 0
+         DO ik = 1, kpoints%nkp
+            IF (.NOT. ASSOCIATED(kpoints%kp_sym(ik)%kpoint_sym)) CYCLE
+            kpsym => kpoints%kp_sym(ik)%kpoint_sym
+            IF (kpsym%apply_symmetry) nmax = nmax + SIZE(kpsym%rotp)
          END DO
-      END DO
-      IF (nops < 1) RETURN
+         IF (nmax < 1) RETURN
+
+         ALLOCATE (frac_t(3, 3, nmax), shift_t(3, natom, nmax), map_t(natom, nmax), slot_t(nmax))
+         ALLOCATE (err_t(nmax))
+         err_t(:) = 0.0_dp
+         DO ik = 1, kpoints%nkp
+            IF (.NOT. ASSOCIATED(kpoints%kp_sym(ik)%kpoint_sym)) CYCLE
+            kpsym => kpoints%kp_sym(ik)%kpoint_sym
+            IF (.NOT. kpsym%apply_symmetry) CYCLE
+            DO is = 1, SIZE(kpsym%rotp)
+               rfrac = NINT(MATMUL(cell%h_inv, MATMUL(kpsym%rot(:, :, is), cell%hmat)))
+               duplicate = .FALSE.
+               DO g = 1, nops
+                  IF (ALL(frac_t(:, :, g) == rfrac) .AND. &
+                      ALL(map_t(:, g) == kpsym%f0(:, is)) .AND. &
+                      ALL(shift_t(:, :, g) == kpsym%fcell_gauge(:, :, is))) THEN
+                     duplicate = .TRUE.
+                     sym_err = 0.0_dp
+                     IF (ASSOCIATED(kpsym%sym_error)) THEN
+                        IF (is <= SIZE(kpsym%sym_error)) sym_err = kpsym%sym_error(is)
+                     END IF
+                     err_t(g) = MAX(err_t(g), sym_err)
+                     EXIT
+                  END IF
+               END DO
+               IF (duplicate) CYCLE
+               rot_slot = find_kpoint_rotation_slot(kpoints, kpsym%rotp(is))
+               IF (rot_slot <= 0) RETURN
+               nops = nops + 1
+               frac_t(:, :, nops) = rfrac
+               map_t(:, nops) = kpsym%f0(:, is)
+               shift_t(:, :, nops) = kpsym%fcell_gauge(:, :, is)
+               sym_err = 0.0_dp
+               IF (ASSOCIATED(kpsym%sym_error)) THEN
+                  IF (is <= SIZE(kpsym%sym_error)) sym_err = kpsym%sym_error(is)
+               END IF
+               err_t(nops) = sym_err
+               slot_t(nops) = rot_slot
+            END DO
+         END DO
+         IF (nops < 1) RETURN
+      END IF
       nops0 = nops
       capacity = MAX(4*nops, 64)
       ALLOCATE (frac_c(3, 3, capacity), map_c(natom, capacity), shift_c(3, natom, capacity), &

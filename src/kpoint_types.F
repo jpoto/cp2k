@@ -79,6 +79,7 @@ MODULE kpoint_types
    PUBLIC :: kind_rotmat_type
    PUBLIC :: kpoint_sym_type
    PUBLIC :: kpoint_sym_create, find_kpoint_rotation_slot
+   PUBLIC :: kpoint_full_symmetry_clear
 
    TYPE, PUBLIC :: tensorial_shell_type
       INTEGER :: atom = 0, KIND = 0, n = 0, offset = 0
@@ -176,6 +177,17 @@ MODULE kpoint_types
    TYPE kpoint_sym_p_type
       TYPE(kpoint_sym_type), POINTER                    :: kpoint_sym => NULL()
    END TYPE kpoint_sym_p_type
+
+   ! Complete crystallographic operation set retained from crys_sym.
+   TYPE, PUBLIC :: kp_full_symmetry_type
+      INTEGER :: nops = 0
+      INTEGER, ALLOCATABLE :: frac(:, :, :)
+      REAL(KIND=dp), ALLOCATABLE :: rot(:, :, :)
+      INTEGER, ALLOCATABLE :: map(:, :)
+      INTEGER, ALLOCATABLE :: shift(:, :, :)
+      INTEGER, ALLOCATABLE :: slot(:)
+      REAL(KIND=dp), ALLOCATABLE :: error(:)
+   END TYPE kp_full_symmetry_type
 
    ! Unweighted one-dimensional phases for one symmetry group's local k domain.
    TYPE, PUBLIC :: k_grid_to_cell_phase_type
@@ -284,6 +296,8 @@ MODULE kpoint_types
       ! symmetry
       TYPE(kpoint_sym_p_type), DIMENSION(:), &
          POINTER                              :: kp_sym => Null()
+      ! Full operation set (rotation, atom map, gauge shift, slot, exactness) from crys_sym.
+      TYPE(kp_full_symmetry_type)             :: full_symmetry
       LOGICAL                                 :: phases_calibrated = .FALSE.
       ! Cached kp_density_groups_create metadata (four for_aux_fit/mixed_aux_orb variants).
       TYPE(kp_density_group_type), ALLOCATABLE :: density_groups_cache(:, :)
@@ -330,6 +344,23 @@ MODULE kpoint_types
 CONTAINS
 
 ! **************************************************************************************************
+!> \brief Release retained crystallographic operation metadata.
+!> \param full_symmetry retained operation set
+! **************************************************************************************************
+   SUBROUTINE kpoint_full_symmetry_clear(full_symmetry)
+      TYPE(kp_full_symmetry_type), INTENT(INOUT)         :: full_symmetry
+
+      IF (ALLOCATED(full_symmetry%frac)) DEALLOCATE (full_symmetry%frac)
+      IF (ALLOCATED(full_symmetry%rot)) DEALLOCATE (full_symmetry%rot)
+      IF (ALLOCATED(full_symmetry%map)) DEALLOCATE (full_symmetry%map)
+      IF (ALLOCATED(full_symmetry%shift)) DEALLOCATE (full_symmetry%shift)
+      IF (ALLOCATED(full_symmetry%slot)) DEALLOCATE (full_symmetry%slot)
+      IF (ALLOCATED(full_symmetry%error)) DEALLOCATE (full_symmetry%error)
+      full_symmetry%nops = 0
+
+   END SUBROUTINE kpoint_full_symmetry_clear
+
+! **************************************************************************************************
 !> \brief Create a kpoint environment
 !> \param kpoint  All the kpoint information
 !> \author JGH
@@ -357,6 +388,7 @@ CONTAINS
       kpoint%parallel_group_size = -1
 
       kpoint%nkp = 0
+      kpoint%full_symmetry%nops = 0
       kpoint%phases_calibrated = .FALSE.
       kpoint%density_groups_cache_valid(:) = .FALSE.
       kpoint%density_groups_cache_natom = -1
@@ -444,6 +476,7 @@ CONTAINS
             END DO
             DEALLOCATE (kpoint%kp_sym)
          END IF
+         CALL kpoint_full_symmetry_clear(kpoint%full_symmetry)
 
          IF (ASSOCIATED(kpoint%atype)) DEALLOCATE (kpoint%atype)
          IF (ASSOCIATED(kpoint%ibrot)) DEALLOCATE (kpoint%ibrot)
@@ -624,6 +657,7 @@ CONTAINS
          DEALLOCATE (kpoint%kp_sym)
          NULLIFY (kpoint%kp_sym)
       END IF
+      CALL kpoint_full_symmetry_clear(kpoint%full_symmetry)
 
       IF (ASSOCIATED(kpoint%atype)) THEN
          DEALLOCATE (kpoint%atype)
