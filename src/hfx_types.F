@@ -333,7 +333,7 @@ MODULE hfx_types
       LOGICAL :: ready = .FALSE., usable = .FALSE., general = .FALSE.
       INTEGER :: nblk_RI = 0, nblk_AO = 0
       INTEGER, ALLOCATABLE :: imaps(:, :, :), blk_atom_RI(:), blk_off_RI(:), blk_ord_RI(:), &
-         first_RI(:), blk_atom_AO(:), blk_off_AO(:), blk_ord_AO(:), first_AO(:)
+                              first_RI(:), blk_atom_AO(:), blk_off_AO(:), blk_ord_AO(:), first_AO(:)
    END TYPE hfx_kp_3c_plan_cache_type
 
    TYPE hfx_ri_type

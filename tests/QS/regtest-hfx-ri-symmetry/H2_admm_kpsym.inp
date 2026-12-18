@@ -60,10 +60,10 @@
         &END INTERACTION_POTENTIAL
         &RI
           EPS_PGF_ORB 1.0E-5
+          KP_IMAGE_SYMMETRY FALSE
           MEMORY_CUT 2
           NGROUPS 2
           RI_METRIC IDENTITY
-          KP_IMAGE_SYMMETRY FALSE
         &END RI
       &END HF
       &XC_FUNCTIONAL NONE

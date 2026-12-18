@@ -56,7 +56,8 @@ MODULE hfx_ri_kp
                                               distribution_2d_type
    USE hfx_ri,                          ONLY: get_idx_to_atom,&
                                               hfx_ri_pre_scf_calc_tensors
-   USE hfx_types,                       ONLY: hfx_kp_image_symmetry_cache_type, hfx_ri_type
+   USE hfx_types,                       ONLY: hfx_kp_image_symmetry_cache_type,&
+                                              hfx_ri_type
    USE input_constants,                 ONLY: do_potential_short,&
                                               hfx_ri_do_2c_cholesky,&
                                               hfx_ri_do_2c_diag,&
@@ -129,7 +130,6 @@ MODULE hfx_ri_kp
    CHARACTER(LEN=*), PARAMETER, PRIVATE :: moduleN = 'hfx_ri_kp'
 
    LOGICAL, SAVE, PRIVATE :: force_gauge_warned = .FALSE.
-   LOGICAL, SAVE, PRIVATE :: image_gauge_warned = .FALSE.
    LOGICAL, SAVE, PRIVATE :: image_no_symmetry_warned = .FALSE.
    ! Fractional-coordinate residual above which the atom mapping is not a symmetry.
    REAL(dp), PARAMETER, PRIVATE :: hfx_image_symmetry_eps = 1.0E-8_dp
@@ -312,16 +312,6 @@ CONTAINS
          CALL hfx_ri_basis_rotations(qs_env, ri_data, rebuild=.TRUE.)
          CALL hfx_get_image_symmetry(ri_data, kpoints, cell, nimg, natom, img_rep, img_op, img_inv, nops, &
                                      op_frac, op_map, op_shift, op_slot, .FALSE., image_sym_usable)
-         ! Interim: an atom-dependent gauge breaks the point-group image orbit. The
-         ! coset-closure reduction is not implemented yet, so compute the exact full
-         ! image sum instead (same policy as the force path).
-         IF (image_sym_usable .AND. hfx_gauge_atom_dependent(natom, nops, op_shift)) THEN
-            IF (.NOT. image_gauge_warned) THEN
-               CPWARN("KP_IMAGE_SYMMETRY: atom-dependent gauge; full image sum for integrals")
-               image_gauge_warned = .TRUE.
-            END IF
-            use_image_sym = .FALSE.
-         END IF
          IF (use_image_sym) THEN
             IF (.NOT. image_sym_usable .OR. ANY(img_rep(1:nimg) == 0) .OR. ANY(img_inv(1:nimg))) THEN
                CPABORT("KP_IMAGE_SYMMETRY: 2c-integral symmetry unusable")
@@ -364,9 +354,11 @@ CONTAINS
                                        do_2c_image=do_2c_image, do_3c_image=do_3c_image)
       IF (use_image_sym) THEN
          CALL hfx_expand_2c_images(kpoints, nimg, natom, img_rep, img_op, op_frac, op_map, &
-                                   op_shift, op_slot, t_2c_op_pot, ri_data%filter_eps_2c)
+                                   op_shift, op_slot, t_2c_op_pot, ri_data%filter_eps_2c, &
+                                   general=general_3c)
          CALL hfx_expand_2c_images(kpoints, nimg, natom, img_rep, img_op, op_frac, op_map, &
-                                   op_shift, op_slot, t_2c_op_RI, ri_data%filter_eps_2c)
+                                   op_shift, op_slot, t_2c_op_RI, ri_data%filter_eps_2c, &
+                                   general=general_3c)
       END IF
       IF (use_3c_image) THEN
          CALL hfx_expand_3c_images(kpoints, ri_data, nimg, natom, img_rep, img_op, op_slot, &
@@ -653,9 +645,9 @@ CONTAINS
       INTEGER, ALLOCATABLE, DIMENSION(:, :)              :: iapc_pairs, ident_frac, op_map, &
                                                             zero_shift
       INTEGER, ALLOCATABLE, DIMENSION(:, :, :)           :: op_frac, op_shift, sparsity_pattern
-      LOGICAL                                            :: estimate_mem, G_ready, image_sym_usable, &
-                                                            print_progress, use_delta_p, &
-                                                            use_image_sym
+      LOGICAL                                            :: estimate_mem, G_ready, gauge_dependent, &
+                                                            image_sym_usable, print_progress, &
+                                                            use_delta_p, use_image_sym
       LOGICAL, ALLOCATABLE, DIMENSION(:)                 :: img_computed, img_inv
       REAL(dp)                                           :: etmp, fac, occ, pfac, pref, t1, t2, t3, &
                                                             t4
@@ -683,6 +675,7 @@ CONTAINS
 
       use_image_sym = .FALSE.
       image_sym_usable = .FALSE.
+      gauge_dependent = .FALSE.
       IF (nspins == 1) THEN
          fac = 0.5_dp*hf_fraction
       ELSE
@@ -721,6 +714,8 @@ CONTAINS
          IF (.NOT. image_sym_usable) THEN
             CPABORT("KP_IMAGE_SYMMETRY: no usable symmetry; set KP_IMAGE_SYMMETRY FALSE")
          END IF
+         gauge_dependent = hfx_gauge_atom_dependent(natom, nops, op_shift) .AND. &
+                           ANY(img_rep(1:nimg) /= [(i, i=1, nimg)])
       END IF
       img_computed(:) = (img_rep(:) == [(b_img, b_img=1, nimg)])
       IF (use_image_sym) THEN
@@ -1021,19 +1016,33 @@ CONTAINS
                CALL hfx_full_image_matrix(ks_t, i_spin, b_img, nimg, qs_env, &
                                           sym_full, sym_tmp, sym_work)
                CALL hfx_gather_matrix_blocks(sym_full, sym_pool%meta, sym_pool%data)
-               DO i_img = 1, nimg
-                  IF (img_rep(i_img) /= b_img) CYCLE
-                  IF (i_img == b_img) THEN
-                     CALL hfx_expand_image_blocks(kpoints, dft_control%do_admm, 0, ident_map, &
-                                                  zero_shift, ident_frac, b_img, .FALSE., nimg, &
-                                                  sym_pool, ks_full, filled)
-                  ELSE
-                     g = img_op(i_img)
+               IF (gauge_dependent) THEN
+                  CALL hfx_expand_image_blocks(kpoints, dft_control%do_admm, 0, ident_map, &
+                                               zero_shift, ident_frac, b_img, .FALSE., nimg, &
+                                               sym_pool, ks_full, filled)
+                  DO g = 1, nops
                      CALL hfx_expand_image_blocks(kpoints, dft_control%do_admm, op_slot(g), &
                                                   op_map(:, g), op_shift(:, :, g), op_frac(:, :, g), &
-                                                  b_img, img_inv(i_img), nimg, sym_pool, ks_full, filled)
-                  END IF
-               END DO
+                                                  b_img, .FALSE., nimg, sym_pool, ks_full, filled)
+                     CALL hfx_expand_image_blocks(kpoints, dft_control%do_admm, op_slot(g), &
+                                                  op_map(:, g), op_shift(:, :, g), op_frac(:, :, g), &
+                                                  b_img, .TRUE., nimg, sym_pool, ks_full, filled)
+                  END DO
+               ELSE
+                  DO i_img = 1, nimg
+                     IF (img_rep(i_img) /= b_img) CYCLE
+                     IF (i_img == b_img) THEN
+                        CALL hfx_expand_image_blocks(kpoints, dft_control%do_admm, 0, ident_map, &
+                                                     zero_shift, ident_frac, b_img, .FALSE., nimg, &
+                                                     sym_pool, ks_full, filled)
+                     ELSE
+                        g = img_op(i_img)
+                        CALL hfx_expand_image_blocks(kpoints, dft_control%do_admm, op_slot(g), &
+                                                     op_map(:, g), op_shift(:, :, g), op_frac(:, :, g), &
+                                                     b_img, img_inv(i_img), nimg, sym_pool, ks_full, filled)
+                     END IF
+                  END DO
+               END IF
                DEALLOCATE (sym_pool%meta, sym_pool%data)
             END DO
             DO b_img = 1, nimg
@@ -1256,7 +1265,8 @@ CONTAINS
          ! The per-image force sum is not gauge-covariant when the shift differs
          ! between atoms: the same image contributes to different target images
          ! for different atom pairs. Compute every image's force here; the
-         ! (dominant) 2c/3c integrals and derivatives remain symmetry-reduced.
+         ! 2c/3c integrals and derivatives remain symmetry-reduced through the
+         ! general atom-dependent-gauge expansion.
          IF (natom > 1) THEN
             DO b_img = 1, nops
                IF (ANY(op_shift(:, 2:natom, b_img) /= &
@@ -5268,7 +5278,8 @@ CONTAINS
                                                             use_3c_deriv_image, use_image_sym
       LOGICAL, ALLOCATABLE, DIMENSION(:)                 :: do_3c_deriv_image, do_deriv_image, &
                                                             img_inv
-      REAL(dp)                                           :: build_filter_eps, build_filter_eps_2c, occ
+      REAL(dp)                                           :: build_filter_eps, build_filter_eps_2c, &
+                                                            occ
       TYPE(cell_type), POINTER                           :: cell
       TYPE(dbcsr_distribution_type)                      :: dbcsr_dist
       TYPE(dbcsr_type)                                   :: dbcsr_template
@@ -5331,14 +5342,6 @@ CONTAINS
          CALL hfx_ri_basis_rotations(qs_env, ri_data)
          CALL hfx_get_image_symmetry(ri_data, kpoints, cell, nimg, natom, img_rep, img_op, img_inv, nops, &
                                      op_frac, op_map, op_shift, op_slot, .FALSE., image_sym_usable)
-         ! Interim: atom-dependent gauge -> exact full image sum (see hfx_ri_pre_scf_kp).
-         IF (image_sym_usable .AND. hfx_gauge_atom_dependent(natom, nops, op_shift)) THEN
-            IF (.NOT. image_gauge_warned) THEN
-               CPWARN("KP_IMAGE_SYMMETRY: atom-dependent gauge; full image sum for derivatives")
-               image_gauge_warned = .TRUE.
-            END IF
-            use_image_sym = .FALSE.
-         END IF
          IF (use_image_sym) THEN
             IF (.NOT. image_sym_usable .OR. ANY(img_rep(1:nimg) == 0) .OR. ANY(img_inv(1:nimg))) THEN
                CPABORT("KP_IMAGE_SYMMETRY: 2c-derivative symmetry unusable")
@@ -5536,7 +5539,8 @@ CONTAINS
       CALL release_neighbor_list_sets(nl_2c)
       IF (use_image_sym) THEN
          CALL hfx_expand_2c_deriv_images(kpoints, cell, nimg, natom, img_rep, img_op, op_frac, op_map, &
-                                         op_shift, op_slot, mat_der_pot, ri_data%filter_eps_2c)
+                                         op_shift, op_slot, mat_der_pot, ri_data%filter_eps_2c, &
+                                         general=general_3c_deriv)
       END IF
 
       !RI metric derivatives
@@ -5548,7 +5552,8 @@ CONTAINS
       CALL release_neighbor_list_sets(nl_2c)
       IF (use_image_sym) THEN
          CALL hfx_expand_2c_deriv_images(kpoints, cell, nimg, natom, img_rep, img_op, op_frac, op_map, &
-                                         op_shift, op_slot, mat_der_metric, ri_data%filter_eps_2c)
+                                         op_shift, op_slot, mat_der_metric, ri_data%filter_eps_2c, &
+                                         general=general_3c_deriv)
       END IF
       DEALLOCATE (img_rep, img_op, img_inv, do_deriv_image, do_3c_deriv_image)
       DEALLOCATE (op_slot, op_frac, op_map, op_shift)
@@ -5908,6 +5913,7 @@ CONTAINS
 !> \brief Build the RI-basis symmetry rotations on demand (stored in kpoint%kind_rotmat_ri).
 !> \param qs_env ...
 !> \param ri_data ...
+!> \param rebuild ...
 ! **************************************************************************************************
    SUBROUTINE hfx_ri_basis_rotations(qs_env, ri_data, rebuild)
       TYPE(qs_environment_type), POINTER                 :: qs_env
@@ -5915,7 +5921,7 @@ CONTAINS
       LOGICAL, INTENT(IN), OPTIONAL                      :: rebuild
 
       INTEGER                                            :: i, j, nkind, nrot
-      LOGICAL                                            :: rebuild_prv, ready
+      LOGICAL                                            :: ready, rebuild_prv
       TYPE(kpoint_type), POINTER                         :: kpoints
 
       NULLIFY (kpoints)
@@ -5962,7 +5968,7 @@ CONTAINS
       INTEGER, INTENT(IN)                                :: rotp
       LOGICAL, INTENT(INOUT)                             :: ready
 
-      INTEGER                                            :: ikind, ira, ir, jr
+      INTEGER                                            :: ikind, ir, ira, jr
 
       IF (.NOT. ready) RETURN
       IF (.NOT. ASSOCIATED(kpoints%kind_rotmat_ri)) THEN
@@ -6099,17 +6105,19 @@ CONTAINS
       LOGICAL, DIMENSION(:), INTENT(OUT)                 :: inv
       INTEGER, INTENT(OUT)                               :: nops
       INTEGER, ALLOCATABLE, DIMENSION(:, :, :), &
-         INTENT(OUT)                                     :: op_frac, op_shift
+         INTENT(OUT)                                     :: op_frac
       INTEGER, ALLOCATABLE, DIMENSION(:, :), INTENT(OUT) :: op_map
+      INTEGER, ALLOCATABLE, DIMENSION(:, :, :), &
+         INTENT(OUT)                                     :: op_shift
       INTEGER, ALLOCATABLE, DIMENSION(:), INTENT(OUT)    :: op_slot
       LOGICAL, INTENT(IN)                                :: use_inversion_pairs
       LOGICAL, INTENT(OUT)                               :: usable
 
       INTEGER                                            :: variant
-      INTEGER, ALLOCATABLE :: rep_t(:), op_t(:), slot_t(:)
-      LOGICAL, ALLOCATABLE :: inv_t(:)
-      INTEGER, ALLOCATABLE :: frac_t(:, :, :), map_t(:, :), shift_t(:, :, :)
+      INTEGER, ALLOCATABLE                               :: frac_t(:, :, :), map_t(:, :), op_t(:), &
+                                                            rep_t(:), shift_t(:, :, :), slot_t(:)
       LOGICAL                                            :: usable_t
+      LOGICAL, ALLOCATABLE                               :: inv_t(:)
       TYPE(hfx_kp_image_symmetry_cache_type)             :: cache
 
       variant = 1
@@ -6141,10 +6149,16 @@ CONTAINS
          cache%map = 0
          cache%shift = 0
          IF (nops > 0) THEN
-            cache%slot(1:nops) = slot_t(1:nops)
-            cache%frac(:, :, 1:nops) = frac_t(:, :, 1:nops)
-            cache%map(:, 1:nops) = map_t(:, 1:nops)
-            cache%shift(:, :, 1:nops) = shift_t(:, :, 1:nops)
+            IF (.NOT. ALLOCATED(slot_t) .OR. .NOT. ALLOCATED(frac_t) .OR. &
+                .NOT. ALLOCATED(map_t) .OR. .NOT. ALLOCATED(shift_t)) THEN
+               nops = 0
+               usable_t = .FALSE.
+            ELSE
+               cache%slot(1:nops) = slot_t(1:nops)
+               cache%frac(:, :, 1:nops) = frac_t(:, :, 1:nops)
+               cache%map(:, 1:nops) = map_t(:, 1:nops)
+               cache%shift(:, :, 1:nops) = shift_t(:, :, 1:nops)
+            END IF
          END IF
          ri_data%kp_image_symmetry_cache(variant) = cache
       END IF
@@ -6341,7 +6355,8 @@ CONTAINS
    SUBROUTINE hfx_rotate_2c_block(block, left_rot, right_rot, out)
       REAL(dp), DIMENSION(:, :), INTENT(IN)              :: block
       REAL(dp), DIMENSION(:, :), POINTER                 :: left_rot, right_rot
-      REAL(dp), ALLOCATABLE, DIMENSION(:, :), INTENT(OUT) :: out
+      REAL(dp), ALLOCATABLE, DIMENSION(:, :), &
+         INTENT(OUT)                                     :: out
 
       REAL(dp), ALLOCATABLE, DIMENSION(:, :)             :: work
 
@@ -6371,15 +6386,17 @@ CONTAINS
 !> \param op_slot ...
 !> \param t2c per-image RI 2-center matrices (representatives filled on input)
 !> \param filter_eps block filter applied after expansion
+!> \param general ...
 ! **************************************************************************************************
    SUBROUTINE hfx_expand_2c_images(kpoints, nimg, natom, img_rep, img_op, op_frac, op_map, &
-                                   op_shift, op_slot, t2c, filter_eps)
+                                   op_shift, op_slot, t2c, filter_eps, general)
       TYPE(kpoint_type), POINTER                         :: kpoints
       INTEGER, INTENT(IN)                                :: nimg, natom, img_rep(:), img_op(:), &
                                                             op_frac(:, :, :), op_map(:, :), &
                                                             op_shift(:, :, :), op_slot(:)
       TYPE(dbcsr_type), DIMENSION(:), INTENT(INOUT)      :: t2c
       REAL(dp), INTENT(IN)                               :: filter_eps
+      LOGICAL, INTENT(IN), OPTIONAL                      :: general
 
       INTEGER                                            :: b, g, i, ib, icol, ip, irow, jp, kind_i, &
                                                             kind_j, mynode, ncol, nrow, offset, &
@@ -6392,6 +6409,13 @@ CONTAINS
       TYPE(dbcsr_distribution_type)                      :: dist
       TYPE(hfx_matrix_block_pool_type)                   :: pool
 
+      IF (PRESENT(general)) THEN
+         IF (general) THEN
+            CALL hfx_expand_2c_images_general(kpoints, nimg, natom, img_rep, op_frac, op_map, &
+                                              op_shift, op_slot, t2c, filter_eps)
+            RETURN
+         END IF
+      END IF
       ALLOCATE (filled(hfx_block_mask_size(natom, nimg)))
       filled(:) = 0_int_8
       DO b = 1, nimg
@@ -6461,6 +6485,103 @@ CONTAINS
    END SUBROUTINE hfx_expand_2c_images
 
 ! **************************************************************************************************
+!> \brief Expand representative 2-center integral matrices for an atom-dependent gauge.
+!>        Every source block is routed to the image selected by its own atom-pair gauge shift.
+!> \param kpoints ...
+!> \param nimg ...
+!> \param natom ...
+!> \param img_rep ...
+!> \param op_frac ...
+!> \param op_map ...
+!> \param op_shift ...
+!> \param op_slot ...
+!> \param t2c ...
+!> \param filter_eps ...
+! **************************************************************************************************
+   SUBROUTINE hfx_expand_2c_images_general(kpoints, nimg, natom, img_rep, op_frac, op_map, &
+                                           op_shift, op_slot, t2c, filter_eps)
+      TYPE(kpoint_type), POINTER                         :: kpoints
+      INTEGER, INTENT(IN)                                :: nimg, natom, img_rep(:), &
+                                                            op_frac(:, :, :), op_map(:, :), &
+                                                            op_shift(:, :, :), op_slot(:)
+      TYPE(dbcsr_type), DIMENSION(:), INTENT(INOUT)      :: t2c
+      REAL(dp), INTENT(IN)                               :: filter_eps
+
+      INTEGER                                            :: b, g, i, ib, icol, ip, irow, jp, kind_i, &
+                                                            kind_j, mynode, ncol, nops, nrow, &
+                                                            offset, owner, slot, ximg
+      INTEGER(KIND=int_8), ALLOCATABLE, DIMENSION(:)     :: filled
+      INTEGER, DIMENSION(3)                              :: bcell, xcell
+      LOGICAL                                            :: found
+      REAL(dp), ALLOCATABLE, DIMENSION(:, :)             :: rblock
+      REAL(dp), DIMENSION(:, :), POINTER                 :: block, left_rot, right_rot
+      TYPE(dbcsr_distribution_type)                      :: dist
+      TYPE(hfx_matrix_block_pool_type)                   :: pool
+
+      nops = SIZE(op_slot)
+      ALLOCATE (filled(hfx_block_mask_size(natom, nimg)))
+      filled(:) = 0_int_8
+      DO b = 1, nimg
+         IF (img_rep(b) /= b) CYCLE
+         DO i = 1, nimg
+            IF (img_rep(i) /= b) CYCLE
+            IF (i == b) CYCLE
+            CALL dbcsr_release(t2c(i))
+            CALL dbcsr_create(t2c(i), template=t2c(b), matrix_type=dbcsr_type_no_symmetry)
+         END DO
+         CALL dbcsr_get_info(t2c(b), distribution=dist)
+         CALL dbcsr_distribution_get(dist, mynode=mynode)
+         CALL hfx_gather_matrix_blocks(t2c(b), pool%meta, pool%data)
+         offset = 0
+         bcell = kpoints%index_to_cell(:, b)
+         DO ib = 1, SIZE(pool%meta, 2)
+            irow = pool%meta(1, ib)
+            icol = pool%meta(2, ib)
+            nrow = pool%meta(3, ib)
+            ncol = pool%meta(4, ib)
+            block(1:nrow, 1:ncol) => pool%data(offset + 1:offset + nrow*ncol)
+            offset = offset + nrow*ncol
+            kind_i = kpoints%atype(irow)
+            kind_j = kpoints%atype(icol)
+            DO g = 1, nops
+               xcell = MATMUL(TRANSPOSE(op_frac(:, :, g)), bcell) + &
+                       op_shift(:, icol, g) - op_shift(:, irow, g)
+               CALL hfx_image_from_cell(kpoints, xcell, ximg, found)
+               IF (.NOT. found .OR. ximg < 1 .OR. ximg > nimg) CYCLE
+               IF (ximg == b .OR. img_rep(ximg) /= b) CYCLE
+               ip = op_map(irow, g)
+               jp = op_map(icol, g)
+               IF (hfx_block_mask_test(filled, ip, jp, ximg, natom)) CYCLE
+               CALL hfx_block_mask_set(filled, ip, jp, ximg, natom)
+               CALL dbcsr_get_stored_coordinates(t2c(ximg), ip, jp, owner)
+               IF (owner /= mynode) CYCLE
+               slot = op_slot(g)
+               NULLIFY (left_rot, right_rot)
+               IF (slot > 0) THEN
+                  CPASSERT(ASSOCIATED(kpoints%kind_rotmat_ri))
+                  CPASSERT(slot <= SIZE(kpoints%kind_rotmat_ri, 1))
+                  CPASSERT(ASSOCIATED(kpoints%kind_rotmat_ri(slot, kind_i)%rmat))
+                  CPASSERT(ASSOCIATED(kpoints%kind_rotmat_ri(slot, kind_j)%rmat))
+                  left_rot => kpoints%kind_rotmat_ri(slot, kind_i)%rmat
+                  right_rot => kpoints%kind_rotmat_ri(slot, kind_j)%rmat
+               END IF
+               CALL hfx_rotate_2c_block(block, left_rot, right_rot, rblock)
+               CALL dbcsr_put_block(t2c(ximg), ip, jp, rblock)
+               DEALLOCATE (rblock)
+            END DO
+            NULLIFY (block)
+         END DO
+         DEALLOCATE (pool%meta, pool%data)
+         NULLIFY (pool%data)
+      END DO
+      DO i = 1, nimg
+         CALL dbcsr_finalize(t2c(i))
+         CALL dbcsr_filter(t2c(i), filter_eps)
+      END DO
+      DEALLOCATE (filled)
+   END SUBROUTINE hfx_expand_2c_images_general
+
+! **************************************************************************************************
 !> \brief Expand representative 2-center derivative matrices over their image orbits.
 !>        Besides the RI-basis rotation, the Cartesian derivative component is rotated by the
 !>        operation's Cartesian rotation matrix.
@@ -6476,9 +6597,10 @@ CONTAINS
 !> \param op_slot ...
 !> \param t2c_der ...
 !> \param filter_eps ...
+!> \param general ...
 ! **************************************************************************************************
    SUBROUTINE hfx_expand_2c_deriv_images(kpoints, cell, nimg, natom, img_rep, img_op, op_frac, &
-                                         op_map, op_shift, op_slot, t2c_der, filter_eps)
+                                         op_map, op_shift, op_slot, t2c_der, filter_eps, general)
       TYPE(kpoint_type), POINTER                         :: kpoints
       TYPE(cell_type), POINTER                           :: cell
       INTEGER, INTENT(IN)                                :: nimg, natom, img_rep(:), img_op(:), &
@@ -6486,6 +6608,7 @@ CONTAINS
                                                             op_shift(:, :, :), op_slot(:)
       TYPE(dbcsr_type), DIMENSION(:, :), INTENT(INOUT)   :: t2c_der
       REAL(dp), INTENT(IN)                               :: filter_eps
+      LOGICAL, INTENT(IN), OPTIONAL                      :: general
 
       INTEGER                                            :: b, g, i, ib, icol, ip, irow, jp, kind_i, &
                                                             kind_j, mynode, ncol, ni, nj, nrow, &
@@ -6501,6 +6624,13 @@ CONTAINS
       TYPE(dbcsr_distribution_type)                      :: dist
       TYPE(hfx_matrix_block_pool_type)                   :: pools(3)
 
+      IF (PRESENT(general)) THEN
+         IF (general) THEN
+            CALL hfx_expand_2c_deriv_images_general(kpoints, cell, nimg, natom, img_rep, op_frac, &
+                                                    op_map, op_shift, op_slot, t2c_der, filter_eps)
+            RETURN
+         END IF
+      END IF
       ALLOCATE (filled(hfx_block_mask_size(natom, nimg)))
       filled(:) = 0_int_8
       DO b = 1, nimg
@@ -6617,6 +6747,160 @@ CONTAINS
       END DO
       DEALLOCATE (filled)
    END SUBROUTINE hfx_expand_2c_deriv_images
+
+! **************************************************************************************************
+!> \brief Expand representative 2-center derivative matrices for an atom-dependent gauge.
+!>        Every source atom-pair block is routed to the image selected by its own gauge shift.
+!> \param kpoints ...
+!> \param cell ...
+!> \param nimg ...
+!> \param natom ...
+!> \param img_rep ...
+!> \param op_frac ...
+!> \param op_map ...
+!> \param op_shift ...
+!> \param op_slot ...
+!> \param t2c_der ...
+!> \param filter_eps ...
+! **************************************************************************************************
+   SUBROUTINE hfx_expand_2c_deriv_images_general(kpoints, cell, nimg, natom, img_rep, op_frac, &
+                                                 op_map, op_shift, op_slot, t2c_der, filter_eps)
+      TYPE(kpoint_type), POINTER                         :: kpoints
+      TYPE(cell_type), POINTER                           :: cell
+      INTEGER, INTENT(IN)                                :: nimg, natom, img_rep(:), &
+                                                            op_frac(:, :, :), op_map(:, :), &
+                                                            op_shift(:, :, :), op_slot(:)
+      TYPE(dbcsr_type), DIMENSION(:, :), INTENT(INOUT)   :: t2c_der
+      REAL(dp), INTENT(IN)                               :: filter_eps
+
+      INTEGER                                            :: b, g, i, ib, icol, ip, irow, jp, kind_i, &
+                                                            kind_j, mynode, ncol, ni, nj, nops, &
+                                                            nrow, offset, owner, slot, ximg, xyz, &
+                                                            xyz2
+      INTEGER(KIND=int_8), ALLOCATABLE, DIMENSION(:)     :: filled
+      INTEGER, ALLOCATABLE, DIMENSION(:, :, :)           :: nc_xyz, nr_xyz, off_xyz
+      INTEGER, DIMENSION(3)                              :: bcell, xcell
+      LOGICAL                                            :: found, found_any
+      REAL(dp)                                           :: rmap(3, 3)
+      REAL(dp), ALLOCATABLE, DIMENSION(:, :)             :: outblock
+      REAL(dp), ALLOCATABLE, DIMENSION(:, :, :)          :: rb, rs
+      REAL(dp), DIMENSION(:, :), POINTER                 :: block, left_rot, right_rot
+      TYPE(dbcsr_distribution_type)                      :: dist
+      TYPE(hfx_matrix_block_pool_type)                   :: pools(3)
+
+      nops = SIZE(op_slot)
+      ALLOCATE (filled(hfx_block_mask_size(natom, nimg)))
+      filled(:) = 0_int_8
+      DO b = 1, nimg
+         IF (img_rep(b) /= b) CYCLE
+         DO i = 1, nimg
+            IF (img_rep(i) /= b) CYCLE
+            IF (i == b) CYCLE
+            DO xyz = 1, 3
+               CALL dbcsr_release(t2c_der(i, xyz))
+               CALL dbcsr_create(t2c_der(i, xyz), template=t2c_der(b, xyz), &
+                                 matrix_type=dbcsr_type_no_symmetry)
+            END DO
+         END DO
+         DO xyz = 1, 3
+            CALL hfx_gather_matrix_blocks(t2c_der(b, xyz), pools(xyz)%meta, pools(xyz)%data)
+         END DO
+         CALL dbcsr_get_info(t2c_der(b, 1), distribution=dist)
+         CALL dbcsr_distribution_get(dist, mynode=mynode)
+         ALLOCATE (off_xyz(natom, natom, 3), nr_xyz(natom, natom, 3), nc_xyz(natom, natom, 3))
+         off_xyz = -1
+         nr_xyz = 0
+         nc_xyz = 0
+         DO xyz = 1, 3
+            offset = 0
+            DO ib = 1, SIZE(pools(xyz)%meta, 2)
+               irow = pools(xyz)%meta(1, ib)
+               icol = pools(xyz)%meta(2, ib)
+               nrow = pools(xyz)%meta(3, ib)
+               ncol = pools(xyz)%meta(4, ib)
+               off_xyz(irow, icol, xyz) = offset
+               nr_xyz(irow, icol, xyz) = nrow
+               nc_xyz(irow, icol, xyz) = ncol
+               offset = offset + nrow*ncol
+            END DO
+         END DO
+         bcell = kpoints%index_to_cell(:, b)
+         DO irow = 1, natom
+            DO icol = 1, natom
+               found_any = .FALSE.
+               DO xyz = 1, 3
+                  IF (off_xyz(irow, icol, xyz) < 0) CYCLE
+                  IF (.NOT. found_any) THEN
+                     ni = nr_xyz(irow, icol, xyz)
+                     nj = nc_xyz(irow, icol, xyz)
+                     ALLOCATE (rs(ni, nj, 3), rb(ni, nj, 3), outblock(ni, nj))
+                     rs(:, :, :) = 0.0_dp
+                     rb(:, :, :) = 0.0_dp
+                     found_any = .TRUE.
+                  ELSE
+                     CPASSERT(nr_xyz(irow, icol, xyz) == ni)
+                     CPASSERT(nc_xyz(irow, icol, xyz) == nj)
+                  END IF
+                  offset = off_xyz(irow, icol, xyz)
+                  block(1:ni, 1:nj) => pools(xyz)%data(offset + 1:offset + ni*nj)
+                  rs(:, :, xyz) = block
+                  NULLIFY (block)
+               END DO
+               IF (.NOT. found_any) CYCLE
+
+               kind_i = kpoints%atype(irow)
+               kind_j = kpoints%atype(icol)
+               DO g = 1, nops
+                  xcell = MATMUL(TRANSPOSE(op_frac(:, :, g)), bcell) + &
+                          op_shift(:, icol, g) - op_shift(:, irow, g)
+                  CALL hfx_image_from_cell(kpoints, xcell, ximg, found)
+                  IF (.NOT. found .OR. ximg < 1 .OR. ximg > nimg) CYCLE
+                  IF (ximg == b .OR. img_rep(ximg) /= b) CYCLE
+                  ip = op_map(irow, g)
+                  jp = op_map(icol, g)
+                  IF (hfx_block_mask_test(filled, ip, jp, ximg, natom)) CYCLE
+                  CALL hfx_block_mask_set(filled, ip, jp, ximg, natom)
+                  CALL dbcsr_get_stored_coordinates(t2c_der(ximg, 1), ip, jp, owner)
+                  IF (owner /= mynode) CYCLE
+                  slot = op_slot(g)
+                  NULLIFY (left_rot, right_rot)
+                  IF (slot > 0) THEN
+                     CPASSERT(ASSOCIATED(kpoints%kind_rotmat_ri))
+                     CPASSERT(slot <= SIZE(kpoints%kind_rotmat_ri, 1))
+                     CPASSERT(ASSOCIATED(kpoints%kind_rotmat_ri(slot, kind_i)%rmat))
+                     CPASSERT(ASSOCIATED(kpoints%kind_rotmat_ri(slot, kind_j)%rmat))
+                     left_rot => kpoints%kind_rotmat_ri(slot, kind_i)%rmat
+                     right_rot => kpoints%kind_rotmat_ri(slot, kind_j)%rmat
+                  END IF
+                  DO xyz = 1, 3
+                     CALL hfx_rotate_2c_block(rs(:, :, xyz), left_rot, right_rot, outblock)
+                     rb(:, :, xyz) = outblock
+                  END DO
+                  rmap(:, :) = MATMUL(cell%hmat, MATMUL(TRANSPOSE(REAL(op_frac(:, :, g), dp)), cell%h_inv))
+                  DO xyz = 1, 3
+                     outblock(:, :) = 0.0_dp
+                     DO xyz2 = 1, 3
+                        outblock(:, :) = outblock(:, :) + rmap(xyz, xyz2)*rb(:, :, xyz2)
+                     END DO
+                     CALL dbcsr_put_block(t2c_der(ximg, xyz), ip, jp, outblock)
+                  END DO
+               END DO
+               DEALLOCATE (rs, rb, outblock)
+            END DO
+         END DO
+         DEALLOCATE (off_xyz, nr_xyz, nc_xyz)
+         DO xyz = 1, 3
+            DEALLOCATE (pools(xyz)%meta, pools(xyz)%data)
+         END DO
+      END DO
+      DO i = 1, nimg
+         DO xyz = 1, 3
+            CALL dbcsr_finalize(t2c_der(i, xyz))
+            CALL dbcsr_filter(t2c_der(i, xyz), filter_eps)
+         END DO
+      END DO
+      DEALLOCATE (filled)
+   END SUBROUTINE hfx_expand_2c_deriv_images_general
 
 ! **************************************************************************************************
 !> \brief Expand representative 3-center derivative images and rotate the Cartesian components.
@@ -6804,8 +7088,8 @@ CONTAINS
 
 ! **************************************************************************************************
 !> \brief Precompute the per-operation block index maps for 3-center image expansion.
-!>        Block indices must map independently per tensor dimension, which holds when the
-!>        extrapolation gauge is zero; otherwise the reduction is reported as unusable.
+!>        The fast path maps block indices independently per tensor dimension when the
+!>        extrapolation gauge is common; an atom-dependent gauge uses the general plan.
 !> \param kpoints ...
 !> \param ri_data ...
 !> \param natom ...
@@ -6830,7 +7114,6 @@ CONTAINS
 !> \param blk_ord_AO ...
 !> \param atom_first_AO ...
 !> \param general ...
-!> \param check ...
 ! **************************************************************************************************
    SUBROUTINE hfx_3c_plan(kpoints, ri_data, natom, nops, op_frac, op_map, op_shift, op_slot, &
                           img_rep, img_op, nimg, ready, imaps, nblk_RI, nblk_AO, &
@@ -6896,7 +7179,8 @@ CONTAINS
          IF (general) THEN
             CALL hfx_3c_plan_general(ready, kpoints, ri_data, natom, nops, op_frac, op_map, &
                                      op_shift, op_slot, img_rep, nimg, nblk_RI, blk_atom_RI, &
-                                     blk_ord_RI, atom_first_RI)
+                                     blk_ord_RI, atom_first_RI, nblk_AO, blk_atom_AO, blk_ord_AO, &
+                                     atom_first_AO)
             RETURN
          END IF
       END IF
@@ -6981,44 +7265,66 @@ CONTAINS
 !> \param blk_atom_RI ...
 !> \param blk_ord_RI ...
 !> \param atom_first_RI ...
-!> \param check ...
-!> \note Retained for future atom-dependent-gauge reductions; current callers fall back to the
-!>       full image sum before enabling image symmetry when the gauge is atom-dependent.
+!> \param nblk_AO ...
+!> \param blk_atom_AO ...
+!> \param blk_ord_AO ...
+!> \param atom_first_AO ...
 ! **************************************************************************************************
    SUBROUTINE hfx_3c_plan_general(ready, kpoints, ri_data, natom, nops, op_frac, op_map, &
                                   op_shift, op_slot, img_rep, nimg, nblk_RI, blk_atom_RI, &
-                                  blk_ord_RI, atom_first_RI)
+                                  blk_ord_RI, atom_first_RI, nblk_AO, blk_atom_AO, blk_ord_AO, &
+                                  atom_first_AO)
       LOGICAL, INTENT(OUT)                               :: ready
       TYPE(kpoint_type), POINTER                         :: kpoints
       TYPE(hfx_ri_type), INTENT(INOUT)                   :: ri_data
       INTEGER, INTENT(IN) :: natom, nops, op_frac(:, :, :), op_map(:, :), op_shift(:, :, :), &
-         op_slot(:), img_rep(:), nimg, nblk_RI, blk_atom_RI(:), blk_ord_RI(:), atom_first_RI(:)
+         op_slot(:), img_rep(:), nimg, nblk_RI, blk_atom_RI(:), blk_ord_RI(:), atom_first_RI(:), &
+         nblk_AO, blk_atom_AO(:), blk_ord_AO(:), atom_first_AO(:)
 
-      INTEGER                                            :: g, iatom, kind, slot
-      INTEGER, DIMENSION(:, :), POINTER                  :: index_to_cell
-      INTEGER, DIMENSION(:, :, :), POINTER               :: cell_to_index
+      INTEGER                                            :: a, g, iatom, kind, m, slot, ta, tgt, &
+                                                            tgt_rb
 
       ready = .FALSE.
-      CALL get_kpoint_info(kpoints, index_to_cell=index_to_cell, cell_to_index=cell_to_index)
 
-      ! Rotation matrices are required for every atom kind used by an operation.
       DO g = 1, nops
          slot = op_slot(g)
-         IF (slot <= 0) CYCLE
-         IF (hfx_uses_aux_fit(ri_data)) THEN
-            IF (.NOT. ASSOCIATED(kpoints%kind_rotmat_aux)) RETURN
-         ELSE
-            IF (.NOT. ASSOCIATED(kpoints%kind_rotmat)) RETURN
-         END IF
-         IF (.NOT. ASSOCIATED(kpoints%kind_rotmat_ri)) RETURN
-         DO iatom = 1, natom
-            kind = kpoints%atype(iatom)
+         IF (slot > 0) THEN
             IF (hfx_uses_aux_fit(ri_data)) THEN
-               IF (.NOT. ASSOCIATED(kpoints%kind_rotmat_aux(slot, kind)%rmat)) RETURN
+               IF (.NOT. ASSOCIATED(kpoints%kind_rotmat_aux)) RETURN
             ELSE
-               IF (.NOT. ASSOCIATED(kpoints%kind_rotmat(slot, kind)%rmat)) RETURN
+               IF (.NOT. ASSOCIATED(kpoints%kind_rotmat)) RETURN
             END IF
-            IF (.NOT. ASSOCIATED(kpoints%kind_rotmat_ri(slot, kind)%rmat)) RETURN
+            IF (.NOT. ASSOCIATED(kpoints%kind_rotmat_ri)) RETURN
+            DO iatom = 1, natom
+               kind = kpoints%atype(iatom)
+               IF (hfx_uses_aux_fit(ri_data)) THEN
+                  IF (slot > SIZE(kpoints%kind_rotmat_aux, 1)) RETURN
+                  IF (.NOT. ASSOCIATED(kpoints%kind_rotmat_aux(slot, kind)%rmat)) RETURN
+               ELSE
+                  IF (slot > SIZE(kpoints%kind_rotmat, 1)) RETURN
+                  IF (.NOT. ASSOCIATED(kpoints%kind_rotmat(slot, kind)%rmat)) RETURN
+               END IF
+               IF (slot > SIZE(kpoints%kind_rotmat_ri, 1)) RETURN
+               IF (.NOT. ASSOCIATED(kpoints%kind_rotmat_ri(slot, kind)%rmat)) RETURN
+            END DO
+         END IF
+
+         DO a = 1, natom
+            IF (op_map(a, g) < 1 .OR. op_map(a, g) > natom) RETURN
+         END DO
+         DO m = 1, nblk_AO
+            a = blk_atom_AO(m)
+            ta = op_map(a, g)
+            tgt = atom_first_AO(ta) + blk_ord_AO(m)
+            IF (tgt < 1 .OR. tgt > nblk_AO) RETURN
+            IF (ri_data%bsizes_AO_split(tgt) /= ri_data%bsizes_AO_split(m)) RETURN
+         END DO
+         DO m = 1, nblk_RI
+            a = blk_atom_RI(m)
+            ta = op_map(a, g)
+            tgt_rb = atom_first_RI(ta) + blk_ord_RI(m)
+            IF (tgt_rb < 1 .OR. tgt_rb > nblk_RI) RETURN
+            IF (ri_data%bsizes_RI_split(tgt_rb) /= ri_data%bsizes_RI_split(m)) RETURN
          END DO
       END DO
 
@@ -7053,19 +7359,29 @@ CONTAINS
       INTEGER, DIMENSION(3)                              :: cell, ycell
       INTEGER, DIMENSION(:, :), POINTER                  :: index_to_cell
       INTEGER, DIMENSION(:, :, :), POINTER               :: cell_to_index
+      LOGICAL                                            :: found
 
       CALL get_kpoint_info(kpoints, index_to_cell=index_to_cell, cell_to_index=cell_to_index)
       nblk1 = ri_data%ncell_RI*nblk_RI
+      map1(:) = 0
+      IF (.NOT. ASSOCIATED(index_to_cell) .OR. .NOT. ASSOCIATED(cell_to_index)) RETURN
       DO m = 1, nblk1
          kc = (m - 1)/nblk_RI + 1
          rb = m - (kc - 1)*nblk_RI
+         IF (blk_atom_RI(rb) < 1 .OR. blk_atom_RI(rb) > SIZE(op_map, 1)) CYCLE
          ta = op_map(blk_atom_RI(rb), g)
+         IF (ta < 1 .OR. ta > SIZE(atom_first_RI)) CYCLE
          tgt_rb = atom_first_RI(ta) + blk_ord_RI(rb)
+         IF (tgt_rb < 1 .OR. tgt_rb > nblk_RI) CYCLE
+         IF (ri_data%bsizes_RI_split(tgt_rb) /= ri_data%bsizes_RI_split(rb)) CYCLE
+         IF (ri_data%RI_cell_to_img(kc) < 1 .OR. ri_data%RI_cell_to_img(kc) > SIZE(index_to_cell, 2)) CYCLE
          cell = index_to_cell(:, ri_data%RI_cell_to_img(kc))
          ycell = MATMUL(TRANSPOSE(op_frac(:, :, g)), cell) + &
                  op_shift(:, blk_atom_RI(rb), g) - si
-         img = cell_to_index(ycell(1), ycell(2), ycell(3))
+         CALL hfx_image_from_cell(kpoints, ycell, img, found)
+         IF (.NOT. found .OR. img < 1 .OR. img > SIZE(ri_data%img_to_RI_cell)) CYCLE
          kc2 = ri_data%img_to_RI_cell(img)
+         IF (kc2 < 1 .OR. kc2 > ri_data%ncell_RI) CYCLE
          map1(m) = (kc2 - 1)*nblk_RI + tgt_rb
       END DO
    END SUBROUTINE hfx_3c_general_ri_map
@@ -7096,8 +7412,6 @@ CONTAINS
 !> \param atom_first_AO ...
 !> \param t3c ...
 !> \param filter_eps ...
-!> \note Retained for future atom-dependent-gauge reductions; current callers fall back to the
-!>       full image sum before enabling image symmetry when the gauge is atom-dependent.
 ! **************************************************************************************************
    SUBROUTINE hfx_expand_3c_images_general(kpoints, cell, ri_data, nimg, natom, img_rep, &
                                            op_frac, op_map, op_shift, op_slot, nops, nblk_RI, &
@@ -7114,10 +7428,10 @@ CONTAINS
       TYPE(dbt_type), DIMENSION(:), INTENT(INOUT)        :: t3c
       REAL(dp), INTENT(IN)                               :: filter_eps
 
-      INTEGER                                            :: b, first, g, hi, iatom, img, jatom, jb, &
-                                                            last, lo, mdim, nblk1, t
+      INTEGER                                            :: a, b, first, g, hi, iatom, img, jatom, &
+                                                            jb, last, lo, m, mdim, nblk1, t, ta
       INTEGER(KIND=int_8), ALLOCATABLE, DIMENSION(:)     :: written
-      INTEGER, ALLOCATABLE, DIMENSION(:)                 :: map1
+      INTEGER, ALLOCATABLE, DIMENSION(:)                 :: aomap, map1
       INTEGER, ALLOCATABLE, DIMENSION(:, :)              :: imap
       INTEGER, DIMENSION(2, 3)                           :: bounds
       INTEGER, DIMENSION(3)                              :: bcell, si, ycell
@@ -7128,8 +7442,8 @@ CONTAINS
 
       nblk1 = ri_data%ncell_RI*nblk_RI
       mdim = MAX(nblk1, nblk_AO)
-      ALLOCATE (map1(nblk1), imap(mdim, 3), gmask(1, nblk_AO), written(hfx_block_mask_size(natom, nimg)), &
-                started(nimg))
+      ALLOCATE (map1(nblk1), aomap(nblk_AO), imap(mdim, 3), gmask(1, nblk_AO), &
+                written(hfx_block_mask_size(natom, nimg)), started(nimg))
       bounds(1, :) = [0, 0, 0]
       bounds(2, :) = [HUGE(bounds(1, 1)), HUGE(bounds(1, 1)), HUGE(bounds(1, 1))]
 
@@ -7143,6 +7457,14 @@ CONTAINS
             CALL dbt_copy(t3c(b), work)
             CALL hfx_rotate_3c_work(work, kpoints, ri_data, g, op_slot, nblk_RI, &
                                     blk_atom_RI, blk_off_RI, blk_atom_AO, blk_off_AO)
+            imap(:, :) = 0
+            DO m = 1, nblk_AO
+               a = blk_atom_AO(m)
+               ta = op_map(a, g)
+               aomap(m) = atom_first_AO(ta) + blk_ord_AO(m)
+            END DO
+            imap(1:nblk_AO, 2) = aomap
+            imap(1:nblk_AO, 3) = aomap
             DO iatom = 1, natom
                first = atom_first_AO(iatom)
                IF (iatom < natom) THEN
@@ -7157,9 +7479,7 @@ CONTAINS
                si = op_shift(:, iatom, g)
                CALL hfx_3c_general_ri_map(kpoints, ri_data, g, op_frac, op_map, op_shift, si, &
                                           nblk_RI, blk_atom_RI, blk_ord_RI, atom_first_RI, map1)
-               imap(:, 1) = map1
-               imap(:, 2) = op_map(:, g)
-               imap(:, 3) = op_map(:, g)
+               imap(1:nblk1, 1) = map1
                DO t = 1, nimg
                   IF (t == b .OR. img_rep(t) /= b) CYCLE
                   gmask(1, :) = .FALSE.
@@ -7191,7 +7511,7 @@ CONTAINS
             CALL dbt_filter(t3c(t), filter_eps)
          END DO
       END DO
-      DEALLOCATE (map1, imap, gmask, written, started)
+      DEALLOCATE (map1, aomap, imap, gmask, written, started)
    END SUBROUTINE hfx_expand_3c_images_general
 
 ! **************************************************************************************************
@@ -7219,8 +7539,6 @@ CONTAINS
 !> \param atom_first_AO ...
 !> \param t3c_der ...
 !> \param filter_eps ...
-!> \note Retained for future atom-dependent-gauge reductions; current callers fall back to the
-!>       full image sum before enabling image symmetry when the gauge is atom-dependent.
 ! **************************************************************************************************
    SUBROUTINE hfx_expand_3c_deriv_images_general(kpoints, cell, ri_data, nimg, natom, img_rep, &
                                                  op_frac, op_map, op_shift, op_slot, nops, nblk_RI, &
@@ -7237,10 +7555,11 @@ CONTAINS
       TYPE(dbt_type), DIMENSION(:, :), INTENT(INOUT)     :: t3c_der
       REAL(dp), INTENT(IN)                               :: filter_eps
 
-      INTEGER                                            :: b, first, g, hi, iatom, img, jatom, jb, &
-                                                            last, lo, mdim, nblk1, t, xyz
+      INTEGER                                            :: a, b, first, g, hi, iatom, img, jatom, &
+                                                            jb, last, lo, m, mdim, nblk1, t, ta, &
+                                                            xyz
       INTEGER(KIND=int_8), ALLOCATABLE, DIMENSION(:)     :: written
-      INTEGER, ALLOCATABLE, DIMENSION(:)                 :: map1
+      INTEGER, ALLOCATABLE, DIMENSION(:)                 :: aomap, map1
       INTEGER, ALLOCATABLE, DIMENSION(:, :)              :: imap
       INTEGER, DIMENSION(2, 3)                           :: bounds
       INTEGER, DIMENSION(3)                              :: bcell, si, ycell
@@ -7252,8 +7571,8 @@ CONTAINS
 
       nblk1 = ri_data%ncell_RI*nblk_RI
       mdim = MAX(nblk1, nblk_AO)
-      ALLOCATE (map1(nblk1), imap(mdim, 3), gmask(1, nblk_AO), written(hfx_block_mask_size(natom, nimg)), &
-                started(nimg))
+      ALLOCATE (map1(nblk1), aomap(nblk_AO), imap(mdim, 3), gmask(1, nblk_AO), &
+                written(hfx_block_mask_size(natom, nimg)), started(nimg))
       bounds(1, :) = [0, 0, 0]
       bounds(2, :) = [HUGE(bounds(1, 1)), HUGE(bounds(1, 1)), HUGE(bounds(1, 1))]
 
@@ -7274,6 +7593,14 @@ CONTAINS
                                        blk_atom_RI, blk_off_RI, blk_atom_AO, blk_off_AO)
             END DO
             CALL hfx_3c_mix_deriv_blocks(work, rmap, out)
+            imap(:, :) = 0
+            DO m = 1, nblk_AO
+               a = blk_atom_AO(m)
+               ta = op_map(a, g)
+               aomap(m) = atom_first_AO(ta) + blk_ord_AO(m)
+            END DO
+            imap(1:nblk_AO, 2) = aomap
+            imap(1:nblk_AO, 3) = aomap
             DO iatom = 1, natom
                first = atom_first_AO(iatom)
                IF (iatom < natom) THEN
@@ -7288,9 +7615,7 @@ CONTAINS
                si = op_shift(:, iatom, g)
                CALL hfx_3c_general_ri_map(kpoints, ri_data, g, op_frac, op_map, op_shift, si, &
                                           nblk_RI, blk_atom_RI, blk_ord_RI, atom_first_RI, map1)
-               imap(:, 1) = map1
-               imap(:, 2) = op_map(:, g)
-               imap(:, 3) = op_map(:, g)
+               imap(1:nblk1, 1) = map1
                DO t = 1, nimg
                   IF (t == b .OR. img_rep(t) /= b) CYCLE
                   gmask(1, :) = .FALSE.
@@ -7330,7 +7655,7 @@ CONTAINS
             CALL dbt_destroy(out(xyz))
          END DO
       END DO
-      DEALLOCATE (map1, imap, gmask, written, started)
+      DEALLOCATE (map1, aomap, imap, gmask, written, started)
    END SUBROUTINE hfx_expand_3c_deriv_images_general
 
 ! **************************************************************************************************
@@ -7753,13 +8078,15 @@ CONTAINS
       INTEGER, ALLOCATABLE, DIMENSION(:), INTENT(OUT)    :: op_slot
       LOGICAL, INTENT(IN), OPTIONAL                      :: inversion_pairs
 
-      INTEGER                                            :: b, g, ik, img, is, natom, nmax, rot_slot
-      INTEGER, ALLOCATABLE, DIMENSION(:)                 :: slot_t
+      INTEGER                                            :: b, g, i, ik, img, is, ishift, jshift, &
+                                                            natom, nmax, nshift, rot_slot
+      INTEGER, ALLOCATABLE, DIMENSION(:)                 :: nshift_t, slot_t
       INTEGER, ALLOCATABLE, DIMENSION(:, :)              :: map_t
-      INTEGER, ALLOCATABLE, DIMENSION(:, :, :)           :: frac_t, shift_t
-      INTEGER, DIMENSION(3)                              :: bcell, ycell
+      INTEGER, ALLOCATABLE, DIMENSION(:, :, :)           :: frac_t, shift_t, shift_u
+      INTEGER, DIMENSION(3)                              :: base, bcell, delta, ycell
       INTEGER, DIMENSION(3, 3)                           :: rfrac
-      LOGICAL                                            :: duplicate, found, use_inversion_pairs
+      LOGICAL                                            :: duplicate, found, gauge_dependent, &
+                                                            invflag, use_inversion_pairs
       REAL(dp)                                           :: max_err, sym_err
       REAL(dp), ALLOCATABLE, DIMENSION(:)                :: err_t
       TYPE(kpoint_sym_type), POINTER                     :: kpsym
@@ -7826,38 +8153,69 @@ CONTAINS
          END DO
       END DO
       IF (nops < 1) RETURN
+      gauge_dependent = hfx_gauge_atom_dependent(natom, nops, shift_t(:, :, 1:nops))
 
-      ! image representatives and the operation that connects them to the representative
-      DO b = 1, nimg
-         IF (rep(b) /= 0) CYCLE
-         rep(b) = b
-         bcell = kpoints%index_to_cell(:, b)
-         DO g = 1, nops
-            ycell = MATMUL(TRANSPOSE(frac_t(:, :, g)), bcell)
-            CALL hfx_image_from_cell(kpoints, ycell, img, found)
-            IF (found .AND. img >= 1 .AND. img <= nimg) THEN
-               IF (rep(img) == 0) THEN
-                  rep(img) = b
-                  op(img) = g
-                  inv(img) = .FALSE.
-               ELSE IF (rep(img) /= b) THEN
-                  RETURN
+      ALLOCATE (shift_u(3, natom, nops), nshift_t(nops))
+      DO g = 1, nops
+         nshift = 0
+         DO i = 1, natom
+            duplicate = .FALSE.
+            DO ishift = 1, nshift
+               IF (ALL(shift_u(:, ishift, g) == shift_t(:, i, g))) THEN
+                  duplicate = .TRUE.
+                  EXIT
                END IF
-            END IF
-            IF (.NOT. use_inversion_pairs) CYCLE
-            ycell = -ycell
-            CALL hfx_image_from_cell(kpoints, ycell, img, found)
-            IF (found .AND. img >= 1 .AND. img <= nimg) THEN
-               IF (rep(img) == 0) THEN
-                  rep(img) = b
-                  op(img) = g
-                  inv(img) = .TRUE.
-               ELSE IF (rep(img) /= b) THEN
-                  RETURN
-               END IF
-            END IF
+            END DO
+            IF (duplicate) CYCLE
+            nshift = nshift + 1
+            shift_u(:, nshift, g) = shift_t(:, i, g)
          END DO
+         nshift_t(g) = nshift
       END DO
+
+      ! Image representatives and the operation that connects them to the representative.
+      ! For an atom-dependent gauge the point-group action also translates the relative cell
+      ! by differences of the per-atom gauge shifts; compute all images explicitly until a
+      ! closed coset reduction is available.
+      IF (gauge_dependent) THEN
+         DO b = 1, nimg
+            rep(b) = b
+            op(b) = 0
+            inv(b) = .FALSE.
+         END DO
+      ELSE
+         DO b = 1, nimg
+            IF (rep(b) /= 0) CYCLE
+            rep(b) = b
+            bcell = kpoints%index_to_cell(:, b)
+            DO g = 1, nops
+               base = MATMUL(TRANSPOSE(frac_t(:, :, g)), bcell)
+               DO ishift = 1, nshift_t(g)
+                  DO jshift = 1, nshift_t(g)
+                     delta = shift_u(:, jshift, g) - shift_u(:, ishift, g)
+                     DO is = 1, 1 + MERGE(1, 0, use_inversion_pairs)
+                        invflag = is == 2
+                        IF (invflag) THEN
+                           ycell = -base + delta
+                        ELSE
+                           ycell = base + delta
+                        END IF
+                        CALL hfx_image_from_cell(kpoints, ycell, img, found)
+                        IF (.NOT. found .OR. img < 1 .OR. img > nimg) CYCLE
+                        IF (rep(img) == 0) THEN
+                           rep(img) = b
+                           op(img) = g
+                           inv(img) = invflag
+                        ELSE IF (rep(img) /= b) THEN
+                           RETURN
+                        END IF
+                     END DO
+                  END DO
+               END DO
+            END DO
+         END DO
+      END IF
+      DEALLOCATE (shift_u, nshift_t)
 
       ! Reject operations that only approximately map the atoms: the transformed
       ! integrals would then not be the full-image integrals.
@@ -8153,12 +8511,14 @@ CONTAINS
                                                             op_shift(:, :, :)
       LOGICAL, INTENT(OUT)                               :: usable
 
-      INTEGER                                            :: b, g, i, ip, j, jp, mb_img, r, ximg
+      INTEGER                                            :: b, g, i, ip, j, jp, mb_img, nops, r, ximg
       INTEGER(KIND=int_8), ALLOCATABLE, DIMENSION(:)     :: covered, present_mask
       INTEGER, DIMENSION(3)                              :: bcell, xcell
-      LOGICAL                                            :: found
+      LOGICAL                                            :: found, gauge_dependent
 
       usable = .FALSE.
+      nops = SIZE(op_frac, 3)
+      gauge_dependent = hfx_gauge_atom_dependent(natom, nops, op_shift)
       ALLOCATE (present_mask(hfx_block_mask_size(natom, nimg)), covered(hfx_block_mask_size(natom, nimg)))
       present_mask(:) = 0_int_8
       covered(:) = 0_int_8
@@ -8181,38 +8541,64 @@ CONTAINS
       DO r = 1, nimg
          IF (img_rep(r) /= r) CYCLE
          bcell = kpoints%index_to_cell(:, r)
-         DO b = 1, nimg
-            IF (img_rep(b) /= r) CYCLE
-            IF (b == r) THEN
-               DO j = 1, natom
-                  DO i = 1, natom
-                     IF (hfx_block_mask_test(present_mask, i, j, r, natom)) THEN
-                        CALL hfx_block_mask_set(covered, i, j, r, natom)
-                     END IF
-                  END DO
-               END DO
-               CYCLE
-            END IF
-            g = img_op(b)
+         IF (gauge_dependent) THEN
             DO j = 1, natom
                DO i = 1, natom
                   IF (.NOT. hfx_block_mask_test(present_mask, i, j, r, natom)) CYCLE
-                  xcell = MATMUL(TRANSPOSE(op_frac(:, :, g)), bcell) + op_shift(:, j, g) - op_shift(:, i, g)
-                  IF (img_inv(b)) THEN
-                     ip = op_map(j, g)
-                     jp = op_map(i, g)
-                     xcell = -xcell
-                  ELSE
+                  CALL hfx_block_mask_set(covered, i, j, r, natom)
+                  DO g = 1, nops
+                     xcell = MATMUL(TRANSPOSE(op_frac(:, :, g)), bcell) + &
+                             op_shift(:, j, g) - op_shift(:, i, g)
                      ip = op_map(i, g)
                      jp = op_map(j, g)
-                  END IF
-                  CALL hfx_image_from_cell(kpoints, xcell, ximg, found)
-                  IF (found .AND. ximg >= 1 .AND. ximg <= nimg) THEN
-                     CALL hfx_block_mask_set(covered, ip, jp, ximg, natom)
-                  END IF
+                     CALL hfx_image_from_cell(kpoints, xcell, ximg, found)
+                     IF (found .AND. ximg >= 1 .AND. ximg <= nimg) THEN
+                        CALL hfx_block_mask_set(covered, ip, jp, ximg, natom)
+                     END IF
+                     xcell = -xcell
+                     ip = op_map(j, g)
+                     jp = op_map(i, g)
+                     CALL hfx_image_from_cell(kpoints, xcell, ximg, found)
+                     IF (found .AND. ximg >= 1 .AND. ximg <= nimg) THEN
+                        CALL hfx_block_mask_set(covered, ip, jp, ximg, natom)
+                     END IF
+                  END DO
                END DO
             END DO
-         END DO
+         ELSE
+            DO b = 1, nimg
+               IF (img_rep(b) /= r) CYCLE
+               IF (b == r) THEN
+                  DO j = 1, natom
+                     DO i = 1, natom
+                        IF (hfx_block_mask_test(present_mask, i, j, r, natom)) THEN
+                           CALL hfx_block_mask_set(covered, i, j, r, natom)
+                        END IF
+                     END DO
+                  END DO
+                  CYCLE
+               END IF
+               g = img_op(b)
+               DO j = 1, natom
+                  DO i = 1, natom
+                     IF (.NOT. hfx_block_mask_test(present_mask, i, j, r, natom)) CYCLE
+                     xcell = MATMUL(TRANSPOSE(op_frac(:, :, g)), bcell) + op_shift(:, j, g) - op_shift(:, i, g)
+                     IF (img_inv(b)) THEN
+                        ip = op_map(j, g)
+                        jp = op_map(i, g)
+                        xcell = -xcell
+                     ELSE
+                        ip = op_map(i, g)
+                        jp = op_map(j, g)
+                     END IF
+                     CALL hfx_image_from_cell(kpoints, xcell, ximg, found)
+                     IF (found .AND. ximg >= 1 .AND. ximg <= nimg) THEN
+                        CALL hfx_block_mask_set(covered, ip, jp, ximg, natom)
+                     END IF
+                  END DO
+               END DO
+            END DO
+         END IF
       END DO
       usable = .TRUE.
       DO b = 1, nimg

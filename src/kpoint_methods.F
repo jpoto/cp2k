@@ -88,9 +88,9 @@ MODULE kpoint_methods
                                               kp_transform_plan_type,&
                                               rskp_transform
    USE kpoint_types,                    ONLY: &
-        find_kpoint_rotation_slot, get_kpoint_info, k_grid_to_cell_phase_type, kp_density_group_type, &
-        kp_symmetry_op_type, kpoint_env_type, kpoint_star_type, kpoint_sym_create, kpoint_sym_type, &
-        kpoint_type
+        find_kpoint_rotation_slot, get_kpoint_info, k_grid_to_cell_phase_type, &
+        kp_density_group_type, kp_symmetry_op_type, kpoint_env_type, kpoint_star_type, &
+        kpoint_sym_create, kpoint_sym_type, kpoint_type
    USE local_gemm_api,                  ONLY: LOCAL_GEMM_PU_GPU,&
                                               LOCAL_GEMM_PU_HOST,&
                                               local_gemm_ctxt_type
@@ -2486,9 +2486,10 @@ CONTAINS
 ! **************************************************************************************************
    SUBROUTINE kp_density_groups_create(kpoint, natom, groups, ncell, nworkers, for_aux_fit, mixed_aux_orb)
       TYPE(kpoint_type), POINTER                         :: kpoint
-      INTEGER, INTENT(IN)                                :: natom, ncell, nworkers
+      INTEGER, INTENT(IN)                                :: natom
       TYPE(kp_density_group_type), ALLOCATABLE, &
          INTENT(OUT)                                     :: groups(:)
+      INTEGER, INTENT(IN)                                :: ncell, nworkers
       LOGICAL, INTENT(IN), OPTIONAL                      :: for_aux_fit, mixed_aux_orb
 
       INTEGER                                            :: i, ik, ikp, is, ncontrib, nrot, pass, &
@@ -3368,7 +3369,7 @@ CONTAINS
       END DO
       IF (.NOT. needs_calibration) THEN
          kpoint%phases_calibrated = .TRUE.
-            kpoint%density_groups_cache_valid(:) = .FALSE.
+         kpoint%density_groups_cache_valid(:) = .FALSE.
          RETURN
       END IF
 

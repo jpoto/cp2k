@@ -469,9 +469,10 @@ CONTAINS
          sizes_RI_ext_split, starts_array_mc_block_int, starts_array_mc_int
       INTEGER, CONTIGUOUS, DIMENSION(:), POINTER         :: col_bsize, row_bsize
       INTEGER, DIMENSION(3)                              :: pcoord, pdims
-      LOGICAL                                            :: converged, do_kpoints_prv, image_sym_active
-      REAL(dp)                                           :: build_filter_eps, build_filter_eps_2c, max_ev, min_ev, &
-                                                            occ, RI_range
+      LOGICAL                                            :: converged, do_kpoints_prv, &
+                                                            image_sym_active
+      REAL(dp)                                           :: build_filter_eps, build_filter_eps_2c, &
+                                                            max_ev, min_ev, occ, RI_range
       TYPE(atomic_kind_type), DIMENSION(:), POINTER      :: atomic_kind_set
       TYPE(dbcsr_distribution_type)                      :: dbcsr_dist
       TYPE(dbt_distribution_type)                        :: t_dist

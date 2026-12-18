@@ -623,8 +623,10 @@ CONTAINS
                           "deactivate image symmetry. This is a strict contract: if an "// &
                           "operation does not map the geometry exactly, CP2K stops instead of "// &
                           "silently using the full image sum. If no k-point symmetry operations "// &
-                          "are available, or for an atom-dependent extrapolation gauge, the full "// &
-                          "image sum is used with a warning.", &
+                          "are available, the full image sum is used with a warning. For an atom-dependent "// &
+                          "extrapolation gauge the full image set is evaluated through the general "// &
+                          "blockwise expansion; force and stress reconstruction evaluates every image "// &
+                          "explicitly with a warning.", &
                           usage="KP_IMAGE_SYMMETRY {logical}", &
                           repeats=.FALSE., &
                           default_l_val=.TRUE.)

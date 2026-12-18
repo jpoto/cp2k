@@ -40,10 +40,10 @@
         &END INTERACTION_POTENTIAL
         &RI
           EPS_FILTER 1.0E-10
+          KP_IMAGE_SYMMETRY TRUE
           MEMORY_CUT 2
           NGROUPS 2
           RI_METRIC IDENTITY
-          KP_IMAGE_SYMMETRY TRUE
         &END RI
       &END HF
       &XC_FUNCTIONAL
