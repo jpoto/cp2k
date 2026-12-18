@@ -8078,17 +8078,19 @@ CONTAINS
       INTEGER, ALLOCATABLE, DIMENSION(:), INTENT(OUT)    :: op_slot
       LOGICAL, INTENT(IN), OPTIONAL                      :: inversion_pairs
 
-      INTEGER                                            :: b, g, i, ik, img, is, ishift, jshift, &
-                                                            natom, nmax, nshift, rot_slot
-      INTEGER, ALLOCATABLE, DIMENSION(:)                 :: nshift_t, slot_t
-      INTEGER, ALLOCATABLE, DIMENSION(:, :)              :: map_t
-      INTEGER, ALLOCATABLE, DIMENSION(:, :, :)           :: frac_t, shift_t, shift_u
+      INTEGER                                            :: a, b, capacity, g, i, ik, img, is, &
+                                                            ishift, j, jshift, k, natom, nmax, &
+                                                            nops0, nshift, rot_slot
+      INTEGER, ALLOCATABLE, DIMENSION(:)                 :: map_new, nshift_t, slot_c, slot_t
+      INTEGER, ALLOCATABLE, DIMENSION(:, :)              :: map_c, map_t, shift_new
+      INTEGER, ALLOCATABLE, DIMENSION(:, :, :)           :: frac_c, frac_t, shift_c, shift_t, shift_u
       INTEGER, DIMENSION(3)                              :: base, bcell, delta, ycell
-      INTEGER, DIMENSION(3, 3)                           :: rfrac
-      LOGICAL                                            :: duplicate, found, gauge_dependent, &
-                                                            invflag, use_inversion_pairs
+      INTEGER, DIMENSION(3, 3)                           :: frac_new, rfrac
+      LOGICAL                                            :: closure_ok, duplicate, found, &
+                                                            gauge_dependent, invflag, &
+                                                            use_inversion_pairs
       REAL(dp)                                           :: max_err, sym_err
-      REAL(dp), ALLOCATABLE, DIMENSION(:)                :: err_t
+      REAL(dp), ALLOCATABLE, DIMENSION(:)                :: err_c, err_t
       TYPE(kpoint_sym_type), POINTER                     :: kpsym
 
       use_inversion_pairs = .TRUE.
@@ -8153,6 +8155,117 @@ CONTAINS
          END DO
       END DO
       IF (nops < 1) RETURN
+      nops0 = nops
+      capacity = MAX(4*nops, 64)
+      ALLOCATE (frac_c(3, 3, capacity), map_c(natom, capacity), shift_c(3, natom, capacity), &
+                slot_c(capacity), err_c(capacity), map_new(natom), shift_new(3, natom))
+      frac_c = 0
+      map_c = 0
+      shift_c = 0
+      slot_c = 0
+      err_c = 0.0_dp
+      DO g = 1, nops0
+         frac_c(:, :, g) = frac_t(:, :, g)
+         map_c(:, g) = map_t(:, g)
+         shift_c(:, :, g) = shift_t(:, :, g)
+         slot_c(g) = slot_t(g)
+         err_c(g) = err_t(g)
+      END DO
+
+      ! Canonicalize the per-atom gauge shifts modulo a common lattice translation.
+      DO g = 1, nops
+         DO a = 1, natom
+            shift_c(:, a, g) = shift_c(:, a, g) - shift_c(:, 1, g)
+         END DO
+      END DO
+      ! Remove duplicates that collapse after gauge canonicalization.
+      nops = 0
+      DO g = 1, nops0
+         duplicate = .FALSE.
+         DO k = 1, nops
+            IF (ALL(frac_c(:, :, k) == frac_c(:, :, g)) .AND. &
+                ALL(map_c(:, k) == map_c(:, g)) .AND. &
+                ALL(shift_c(:, :, k) == shift_c(:, :, g))) THEN
+               duplicate = .TRUE.
+               err_c(k) = MAX(err_c(k), err_c(g))
+               EXIT
+            END IF
+         END DO
+         IF (duplicate) CYCLE
+         nops = nops + 1
+         IF (nops /= g) THEN
+            frac_c(:, :, nops) = frac_c(:, :, g)
+            map_c(:, nops) = map_c(:, g)
+            shift_c(:, :, nops) = shift_c(:, :, g)
+            slot_c(nops) = slot_c(g)
+            err_c(nops) = err_c(g)
+         END IF
+      END DO
+      nops0 = nops
+
+      ! Close the operation set under composition for atom-dependent gauges.
+      ! For the physical space-group action on relative cells,
+      !   frac_new = frac_j * frac_i
+      !   map_new  = map_j(map_i(a))
+      !   shift_new(a) = frac_j shift_i(a) + shift_j(map_i(a)).
+      closure_ok = .TRUE.
+      i = 1
+      DO WHILE (i <= nops .AND. closure_ok)
+         DO j = 1, nops
+            frac_new = MATMUL(frac_c(:, :, j), frac_c(:, :, i))
+            DO a = 1, natom
+               map_new(a) = map_c(map_c(a, i), j)
+               shift_new(:, a) = MATMUL(frac_c(:, :, j), shift_c(:, a, i)) + &
+                                 shift_c(:, map_c(a, i), j)
+            END DO
+            DO a = 1, natom
+               shift_new(:, a) = shift_new(:, a) - shift_new(:, 1)
+            END DO
+            rot_slot = 0
+            DO k = 1, nops0
+               IF (ALL(frac_c(:, :, k) == frac_new)) THEN
+                  rot_slot = slot_c(k)
+                  EXIT
+               END IF
+            END DO
+            IF (rot_slot <= 0) THEN
+               closure_ok = .FALSE.
+               EXIT
+            END IF
+            duplicate = .FALSE.
+            DO k = 1, nops
+               IF (ALL(frac_c(:, :, k) == frac_new) .AND. &
+                   ALL(map_c(:, k) == map_new) .AND. &
+                   ALL(shift_c(:, :, k) == shift_new)) THEN
+                  duplicate = .TRUE.
+                  EXIT
+               END IF
+            END DO
+            IF (duplicate) CYCLE
+            IF (nops >= capacity) THEN
+               closure_ok = .FALSE.
+               EXIT
+            END IF
+            nops = nops + 1
+            frac_c(:, :, nops) = frac_new
+            map_c(:, nops) = map_new
+            shift_c(:, :, nops) = shift_new
+            slot_c(nops) = rot_slot
+            err_c(nops) = MAX(err_c(i), err_c(j))
+         END DO
+         i = i + 1
+      END DO
+      IF (.NOT. closure_ok) nops = nops0
+
+      DEALLOCATE (frac_t, shift_t, map_t, slot_t, err_t)
+      ALLOCATE (frac_t(3, 3, nops), shift_t(3, natom, nops), map_t(natom, nops), &
+                slot_t(nops), err_t(nops))
+      frac_t(:, :, :) = frac_c(:, :, 1:nops)
+      map_t(:, :) = map_c(:, 1:nops)
+      shift_t(:, :, :) = shift_c(:, :, 1:nops)
+      slot_t(:) = slot_c(1:nops)
+      err_t(:) = err_c(1:nops)
+      DEALLOCATE (frac_c, map_c, shift_c, slot_c, err_c, map_new, shift_new)
       gauge_dependent = hfx_gauge_atom_dependent(natom, nops, shift_t(:, :, 1:nops))
 
       ALLOCATE (shift_u(3, natom, nops), nshift_t(nops))
@@ -8174,9 +8287,8 @@ CONTAINS
       END DO
 
       ! Image representatives and the operation that connects them to the representative.
-      ! For an atom-dependent gauge the point-group action also translates the relative cell
-      ! by differences of the per-atom gauge shifts; compute all images explicitly until a
-      ! closed coset reduction is available.
+      ! For an atom-dependent gauge the operation translation depends on the atom pair;
+      ! the full image set is used until a pair-aware closed-coset reduction is available.
       IF (gauge_dependent) THEN
          DO b = 1, nimg
             rep(b) = b
