@@ -288,9 +288,9 @@ MODULE kpoint_types
       ! Cached kp_density_groups_create metadata (four for_aux_fit/mixed_aux_orb variants).
       TYPE(kp_density_group_type), ALLOCATABLE :: density_groups_cache(:, :)
       LOGICAL, DIMENSION(4)                   :: density_groups_cache_valid = .FALSE.
-      INTEGER                                 :: density_groups_cache_natom = -1
+      INTEGER                                 :: density_groups_cache_natom = -1, &
+                                                 density_groups_cache_ncell = -1
       INTEGER                                 :: density_groups_cache_range(2) = 0
-      INTEGER                                 :: density_groups_revision = 0
       INTEGER, DIMENSION(:), POINTER          :: atype => Null()
       INTEGER, DIMENSION(:), POINTER          :: ibrot => Null()
       TYPE(kind_rotmat_type), DIMENSION(:, :), &
@@ -360,7 +360,7 @@ CONTAINS
       kpoint%phases_calibrated = .FALSE.
       kpoint%density_groups_cache_valid(:) = .FALSE.
       kpoint%density_groups_cache_natom = -1
-      kpoint%density_groups_revision = 0
+      kpoint%density_groups_cache_ncell = -1
 
       NULLIFY (kpoint%xkp, kpoint%wkp)
       NULLIFY (kpoint%xkp_input, kpoint%wkp_input)

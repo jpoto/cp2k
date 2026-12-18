@@ -629,16 +629,6 @@ CONTAINS
       CALL section_add_keyword(section, keyword)
       CALL keyword_release(keyword)
 
-      CALL keyword_create(keyword, __LOCATION__, name="KP_IMAGE_SYMMETRY_CHECK", &
-                          description="Run the exhaustive image-orbit and RI-cell closure check for the "// &
-                          "general atom-dependent-gauge expansion. This is more expensive than the "// &
-                          "always-on exactness check and is intended for validation runs.", &
-                          usage="KP_IMAGE_SYMMETRY_CHECK {logical}", &
-                          repeats=.FALSE., &
-                          default_l_val=.FALSE.)
-      CALL section_add_keyword(section, keyword)
-      CALL keyword_release(keyword)
-
       CALL keyword_create(keyword, __LOCATION__, name="KP_USE_DELTA_P", &
                           description="This kweyword controls whether the KS matrix at each SCF cycle "// &
                           "is built by adding the contribution of the denisty difference (wrt to previous step) "// &

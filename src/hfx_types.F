@@ -112,7 +112,8 @@ MODULE hfx_types
              hfx_pgf_list, hfx_block_range_type, alloc_containers, dealloc_containers, &
              hfx_task_list_type, hfx_create_neighbor_cells, hfx_create_basis_types, &
              hfx_release_basis_types, hfx_ri_type, hfx_compression_type, block_ind_type, &
-             hfx_ri_init, hfx_ri_release, compare_hfx_sections
+             hfx_ri_init, hfx_ri_release, compare_hfx_sections, hfx_kp_image_symmetry_cache_type, &
+             hfx_kp_3c_plan_cache_type
 
 #define CACHE_SIZE 1024
 #define BITS_MAX_VAL 6
@@ -320,6 +321,21 @@ MODULE hfx_types
       INTEGER, DIMENSION(:, :), ALLOCATABLE :: ind
    END TYPE block_ind_type
 
+   TYPE, PUBLIC :: hfx_kp_image_symmetry_cache_type
+      LOGICAL :: ready = .FALSE., usable = .FALSE.
+      INTEGER :: nops = 0
+      INTEGER, ALLOCATABLE :: rep(:), op(:), slot(:)
+      LOGICAL, ALLOCATABLE :: inv(:)
+      INTEGER, ALLOCATABLE :: frac(:, :, :), map(:, :), shift(:, :, :)
+   END TYPE hfx_kp_image_symmetry_cache_type
+
+   TYPE, PUBLIC :: hfx_kp_3c_plan_cache_type
+      LOGICAL :: ready = .FALSE., usable = .FALSE., general = .FALSE.
+      INTEGER :: nblk_RI = 0, nblk_AO = 0
+      INTEGER, ALLOCATABLE :: imaps(:, :, :), blk_atom_RI(:), blk_off_RI(:), blk_ord_RI(:), &
+         first_RI(:), blk_atom_AO(:), blk_off_AO(:), blk_ord_AO(:), first_AO(:)
+   END TYPE hfx_kp_3c_plan_cache_type
+
    TYPE hfx_ri_type
       ! input parameters (see input_cp2k_hfx)
       REAL(KIND=dp) :: filter_eps = 0.0_dp, filter_eps_2c = 0.0_dp, filter_eps_storage = 0.0_dp, filter_eps_mo = 0.0_dp, &
@@ -429,6 +445,10 @@ MODULE hfx_types
       REAL(dp)       :: dbcsr_time = 0.0_dp
       INTEGER        :: num_pe = 0
       TYPE(hfx_compression_type), DIMENSION(:, :), ALLOCATABLE :: store_3c
+
+      ! Cached k-point image-symmetry metadata and 3c image-expansion plan.
+      TYPE(hfx_kp_image_symmetry_cache_type) :: kp_image_symmetry_cache(2)
+      TYPE(hfx_kp_3c_plan_cache_type) :: kp_3c_plan_cache
 
    END TYPE hfx_ri_type
 

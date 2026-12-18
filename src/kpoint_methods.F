@@ -88,8 +88,9 @@ MODULE kpoint_methods
                                               kp_transform_plan_type,&
                                               rskp_transform
    USE kpoint_types,                    ONLY: &
-        find_kpoint_rotation_slot, get_kpoint_info, kp_density_group_type, kp_symmetry_op_type, &
-        kpoint_env_type, kpoint_star_type, kpoint_sym_create, kpoint_sym_type, kpoint_type
+        find_kpoint_rotation_slot, get_kpoint_info, k_grid_to_cell_phase_type, kp_density_group_type, &
+        kp_symmetry_op_type, kpoint_env_type, kpoint_star_type, kpoint_sym_create, kpoint_sym_type, &
+        kpoint_type
    USE local_gemm_api,                  ONLY: LOCAL_GEMM_PU_GPU,&
                                               LOCAL_GEMM_PU_HOST,&
                                               local_gemm_ctxt_type
@@ -483,7 +484,6 @@ CONTAINS
       END DO
 
       kpsym%apply_symmetry = .TRUE.
-      kpoint%density_groups_revision = kpoint%density_groups_revision + 1
       kpoint%density_groups_cache_valid(:) = .FALSE.
       ALLOCATE (kpsym%rot(3, 3, ns), kpsym%xkp(3, ns), kpsym%rotp(ns))
       ALLOCATE (kpsym%f0(natom, ns), kpsym%fcell(3, natom, ns), kpsym%fcell_gauge(3, natom, ns))
@@ -693,12 +693,6 @@ CONTAINS
                   NULLIFY (kpoint%kind_rotmat_aux(i, j)%rmat)
                END DO
             END DO
-            ALLOCATE (kpoint%kind_rotmat_ri(ns, nkind))
-            DO i = 1, ns
-               DO j = 1, nkind
-                  NULLIFY (kpoint%kind_rotmat_ri(i, j)%rmat)
-               END DO
-            END DO
             ALLOCATE (kpoint%ibrot(ns))
             kpoint%ibrot(1:ns) = crys_sym%ibrot(1:ns)
          END IF
@@ -813,12 +807,6 @@ CONTAINS
             DO i = 1, ns
                DO j = 1, nkind
                   NULLIFY (kpoint%kind_rotmat_aux(i, j)%rmat)
-               END DO
-            END DO
-            ALLOCATE (kpoint%kind_rotmat_ri(ns, nkind))
-            DO i = 1, ns
-               DO j = 1, nkind
-                  NULLIFY (kpoint%kind_rotmat_ri(i, j)%rmat)
                END DO
             END DO
             ALLOCATE (kpoint%ibrot(ns))
@@ -2340,8 +2328,6 @@ CONTAINS
       CALL timeset('kp_density_plan', stage_handle)
       CALL dbcsr_get_info(template, row_blk_size=row_size, col_blk_size=col_size, &
                           row_blk_offset=row_offset, col_blk_offset=col_offset)
-      CALL kp_density_groups_create(kpoint, SIZE(row_size), groups, for_aux_fit=for_aux_fit, &
-                                    mixed_aux_orb=mixed_aux_orb)
       CPASSERT(SIZE(row_size) == SIZE(col_size))
       ALLOCATE (tiles(4, SIZE(row_size), SIZE(source, 1), SIZE(source, 2), SIZE(source, 3)))
       DO ispin = 1, SIZE(source, 3)
@@ -2388,19 +2374,17 @@ CONTAINS
       END IF
       nthreads = 1
 !$    nthreads = MIN(omp_get_max_threads(), MAX(1, SIZE(source, 1)))
-      ALLOCATE (available(2, 0:UBOUND(groups, 1)), gemm_ctx(nthreads))
-      DO thread = 1, nthreads
-         gemm_ctx(thread) = local_gemm_ctxt_type()
-         CALL gemm_ctx(thread)%create(LOCAL_GEMM_PU_HOST, timing=.FALSE.)
-      END DO
       ! The image map is global, whereas neighbor-list entries can be rank-local.
       CPASSERT(ASSOCIATED(kpoint%index_to_cell))
       CPASSERT(SIZE(kpoint%index_to_cell, 1) == 3)
       CPASSERT(SIZE(denmat, 2) <= SIZE(kpoint%index_to_cell, 2))
-      DO slot = 0, UBOUND(groups, 1)
-         IF (SIZE(groups(slot)%ikp) == 0) CYCLE
-         CALL k_grid_to_cell_phase_prepare(groups(slot)%phases, &
-                                           kpoint%index_to_cell(:, 1:SIZE(denmat, 2)), groups(slot)%xkp, nthreads)
+      CALL kp_density_groups_create(kpoint, SIZE(row_size), groups, ncell=SIZE(denmat, 2), &
+                                    nworkers=nthreads, for_aux_fit=for_aux_fit, &
+                                    mixed_aux_orb=mixed_aux_orb)
+      ALLOCATE (available(2, 0:UBOUND(groups, 1)), gemm_ctx(nthreads))
+      DO thread = 1, nthreads
+         gemm_ctx(thread) = local_gemm_ctxt_type()
+         CALL gemm_ctx(thread)%create(LOCAL_GEMM_PU_HOST, timing=.FALSE.)
       END DO
 
       DO owner = 0, world%num_pe - 1
@@ -2495,12 +2479,14 @@ CONTAINS
 !> \param kpoint ...
 !> \param natom number of AO blocks
 !> \param groups operation views and local contribution lists; zero is the identity
+!> \param ncell number of real-space image cells
+!> \param nworkers OpenMP workers for phase preparation
 !> \param for_aux_fit ...
 !> \param mixed_aux_orb ...
 ! **************************************************************************************************
-   SUBROUTINE kp_density_groups_create(kpoint, natom, groups, for_aux_fit, mixed_aux_orb)
+   SUBROUTINE kp_density_groups_create(kpoint, natom, groups, ncell, nworkers, for_aux_fit, mixed_aux_orb)
       TYPE(kpoint_type), POINTER                         :: kpoint
-      INTEGER, INTENT(IN)                                :: natom
+      INTEGER, INTENT(IN)                                :: natom, ncell, nworkers
       TYPE(kp_density_group_type), ALLOCATABLE, &
          INTENT(OUT)                                     :: groups(:)
       LOGICAL, INTENT(IN), OPTIONAL                      :: for_aux_fit, mixed_aux_orb
@@ -2524,6 +2510,7 @@ CONTAINS
              UBOUND(kpoint%density_groups_cache, 1) == 4*nrot .AND. &
              kpoint%density_groups_cache_valid(variant) .AND. &
              kpoint%density_groups_cache_natom == natom .AND. &
+             kpoint%density_groups_cache_ncell == ncell .AND. &
              ALL(kpoint%density_groups_cache_range == kpoint%kp_range)) THEN
             ALLOCATE (groups(0:4*nrot))
             CALL kp_density_groups_load(kpoint%density_groups_cache, variant, groups)
@@ -2591,16 +2578,25 @@ CONTAINS
          END IF
       END DO
 
+      DO slot = 0, UBOUND(groups, 1)
+         IF (SIZE(groups(slot)%ikp) == 0) CYCLE
+         CALL k_grid_to_cell_phase_prepare(groups(slot)%phases, &
+                                           kpoint%index_to_cell(:, 1:ncell), groups(slot)%xkp, nworkers)
+      END DO
+
       IF (ALLOCATED(kpoint%density_groups_cache)) THEN
          IF (UBOUND(kpoint%density_groups_cache, 1) /= 4*nrot) THEN
             DEALLOCATE (kpoint%density_groups_cache)
+            kpoint%density_groups_cache_valid(:) = .FALSE.
          END IF
       END IF
       IF (.NOT. ALLOCATED(kpoint%density_groups_cache)) THEN
          ALLOCATE (kpoint%density_groups_cache(0:4*nrot, 4))
+         kpoint%density_groups_cache_valid(:) = .FALSE.
       END IF
       CALL kp_density_groups_store(groups, kpoint%density_groups_cache, variant)
       kpoint%density_groups_cache_natom = natom
+      kpoint%density_groups_cache_ncell = ncell
       kpoint%density_groups_cache_range(:) = kpoint%kp_range
       kpoint%density_groups_cache_valid(variant) = .TRUE.
    END SUBROUTINE kp_density_groups_create
@@ -2633,6 +2629,7 @@ CONTAINS
          CALL kp_density_groups_copy_i1(src(i)%ikp, cache(i, variant)%ikp)
          CALL kp_density_groups_copy_r2(src(i)%xkp, cache(i, variant)%xkp)
          CALL kp_density_groups_copy_r1(src(i)%weight, cache(i, variant)%weight)
+         CALL kp_density_phase_copy(src(i)%phases, cache(i, variant)%phases)
       END DO
    END SUBROUTINE kp_density_groups_store
 
@@ -2664,6 +2661,7 @@ CONTAINS
          CALL kp_density_groups_copy_i1(cache(i, variant)%ikp, dst(i)%ikp)
          CALL kp_density_groups_copy_r2(cache(i, variant)%xkp, dst(i)%xkp)
          CALL kp_density_groups_copy_r1(cache(i, variant)%weight, dst(i)%weight)
+         CALL kp_density_phase_copy(cache(i, variant)%phases, dst(i)%phases)
       END DO
    END SUBROUTINE kp_density_groups_load
 
@@ -2714,6 +2712,33 @@ CONTAINS
          dst(:, :) = src(:, :)
       END IF
    END SUBROUTINE kp_density_groups_copy_r2
+
+! **************************************************************************************************
+!> \brief Copy cached k-to-cell phase tables.
+!> \param src ...
+!> \param dst ...
+! **************************************************************************************************
+   SUBROUTINE kp_density_phase_copy(src, dst)
+      TYPE(k_grid_to_cell_phase_type), INTENT(IN)        :: src
+      TYPE(k_grid_to_cell_phase_type), INTENT(INOUT)     :: dst
+
+      dst%first(:) = src%first(:)
+      IF (ALLOCATED(dst%coordinate)) DEALLOCATE (dst%coordinate)
+      IF (ALLOCATED(dst%cosine)) DEALLOCATE (dst%cosine)
+      IF (ALLOCATED(dst%sine)) DEALLOCATE (dst%sine)
+      IF (ALLOCATED(src%coordinate)) THEN
+         ALLOCATE (dst%coordinate(SIZE(src%coordinate)))
+         dst%coordinate(:) = src%coordinate(:)
+      END IF
+      IF (ALLOCATED(src%cosine)) THEN
+         ALLOCATE (dst%cosine(SIZE(src%cosine, 1), SIZE(src%cosine, 2)))
+         dst%cosine(:, :) = src%cosine(:, :)
+      END IF
+      IF (ALLOCATED(src%sine)) THEN
+         ALLOCATE (dst%sine(SIZE(src%sine, 1), SIZE(src%sine, 2)))
+         dst%sine(:, :) = src%sine(:, :)
+      END IF
+   END SUBROUTINE kp_density_phase_copy
 
 ! **************************************************************************************************
 !> \brief Map each AO block to its local FM row and column intervals, excluding padding.
@@ -3343,8 +3368,7 @@ CONTAINS
       END DO
       IF (.NOT. needs_calibration) THEN
          kpoint%phases_calibrated = .TRUE.
-         kpoint%density_groups_revision = kpoint%density_groups_revision + 1
-         kpoint%density_groups_cache_valid(:) = .FALSE.
+            kpoint%density_groups_cache_valid(:) = .FALSE.
          RETURN
       END IF
 
@@ -3480,7 +3504,6 @@ CONTAINS
       CALL dbcsr_deallocate_matrix(sym_r)
       CALL dbcsr_deallocate_matrix(sym_c)
       kpoint%phases_calibrated = .TRUE.
-      kpoint%density_groups_revision = kpoint%density_groups_revision + 1
       kpoint%density_groups_cache_valid(:) = .FALSE.
       CALL timestop(handle)
 
